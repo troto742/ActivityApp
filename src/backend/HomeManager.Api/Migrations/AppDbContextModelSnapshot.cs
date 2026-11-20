@@ -217,6 +217,50 @@ namespace HomeManager.Api.Migrations
                     b.ToTable("InventoryMovements");
                 });
 
+            modelBuilder.Entity("HomeManager.Api.IssueAttachment", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("ContentType")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("CreatedById")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("HomeId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("IssueId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("OriginalFileName")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<long>("Size")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("StoredFileName")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("HomeId");
+
+                    b.HasIndex("IssueId");
+
+                    b.HasIndex("HomeId", "IssueId");
+
+                    b.ToTable("IssueAttachments");
+                });
+
             modelBuilder.Entity("HomeManager.Api.MealPlanEntry", b =>
                 {
                     b.Property<Guid>("Id")
@@ -542,6 +586,17 @@ namespace HomeManager.Api.Migrations
                     b.Navigation("User");
                 });
 
+            modelBuilder.Entity("HomeManager.Api.IssueAttachment", b =>
+                {
+                    b.HasOne("HomeManager.Api.HouseholdIssue", "Issue")
+                        .WithMany("Attachments")
+                        .HasForeignKey("IssueId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Issue");
+                });
+
             modelBuilder.Entity("HomeManager.Api.RecipeIngredient", b =>
                 {
                     b.HasOne("HomeManager.Api.Recipe", "Recipe")
@@ -578,6 +633,11 @@ namespace HomeManager.Api.Migrations
             modelBuilder.Entity("HomeManager.Api.Home", b =>
                 {
                     b.Navigation("Members");
+                });
+
+            modelBuilder.Entity("HomeManager.Api.HouseholdIssue", b =>
+                {
+                    b.Navigation("Attachments");
                 });
 
             modelBuilder.Entity("HomeManager.Api.Recipe", b =>

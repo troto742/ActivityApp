@@ -1,0 +1,6 @@
+src/backend/HomeManager.Api/App_Data/
+src/backend/HomeManager.Api/bin/
+src/backend/HomeManager.Api/obj/
+apps/mobile/node_modules/
+apps/mobile/dist-verification/
+apps/mobile/.expo/

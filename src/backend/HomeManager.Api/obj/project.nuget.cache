@@ -1,8 +1,8 @@
 {
   "version": 2,
-  "dgSpecHash": "NwIUm2Q+I4o=",
+  "dgSpecHash": "3zNj7vEAEKY=",
   "success": true,
-  "projectFilePath": "D:\\Projects\\ActivtyApp\\src\\backend\\HomeManager.Api\\HomeManager.Api.csproj",
+  "projectFilePath": "C:\\Users\\Oscar\\Documents\\Projects\\ActivityApp\\src\\backend\\HomeManager.Api\\HomeManager.Api.csproj",
   "expectedPackageFiles": [
     "C:\\Users\\Oscar\\.nuget\\packages\\humanizer.core\\2.14.1\\humanizer.core.2.14.1.nupkg.sha512",
     "C:\\Users\\Oscar\\.nuget\\packages\\microsoft.aspnetcore.authentication.jwtbearer\\9.0.4\\microsoft.aspnetcore.authentication.jwtbearer.9.0.4.nupkg.sha512",

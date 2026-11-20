@@ -88,10 +88,12 @@ Implementado en esta fase:
 - Fecha de resolución.
 - Conversión idempotente de una incidencia en tarea.
 - Acceso secundario a incidencias, sin añadir una sexta pestaña principal.
+- API de fotografías y archivos asociados a incidencias (subida, listado, descarga y borrado autorizado).
+- Archivos privados acotados por hogar, con límite de 10 MB y tipos permitidos.
 
 Siguiente trabajo recomendado, en este orden:
 
-1. Fotografías y archivos asociados a incidencias.
+1. Restaurar el checkout de `apps/mobile` y completar allí la interfaz de adjuntos de incidencias.
 2. Documentos compartidos con permisos privados por hogar y usuario.
 3. Alertas de stock bajo y caducidad.
 4. Notificaciones push y recordatorios.

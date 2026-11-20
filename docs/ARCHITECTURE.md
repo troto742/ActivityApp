@@ -20,7 +20,7 @@ Cuando aumente el dominio, el backend se dividirá en `Domain`, `Application`, `
 
 ## Modelo relacional
 
-El vertical slice actual implementa `Users`, `Homes`, `HomeMembers`, `HomeInvitations`, `Tasks`, `TaskChecklistItems`, `Events`, `MealPlanEntries`, `Recipes`, `RecipeIngredients`, `Products`, `InventoryMovements`, `ShoppingLists`, `ShoppingListItems` y `HouseholdIssues`. Índices únicos protegen correo, token de invitación e idempotencia de movimientos; la clave compuesta de membresía evita duplicados; todos los recursos tienen índice por hogar.
+El vertical slice actual implementa `Users`, `Homes`, `HomeMembers`, `HomeInvitations`, `Tasks`, `TaskChecklistItems`, `Events`, `MealPlanEntries`, `Recipes`, `RecipeIngredients`, `Products`, `InventoryMovements`, `ShoppingLists`, `ShoppingListItems`, `HouseholdIssues` e `IssueAttachments`. Índices únicos protegen correo, token de invitación e idempotencia de movimientos; la clave compuesta de membresía evita duplicados; todos los recursos tienen índice por hogar.
 
 El modelo objetivo añade las tablas solicitadas: participantes/recordatorios/recurrencias de evento; asignaciones/checklists/recurrencias/ejecuciones/comentarios de tareas; recetas/ingredientes/preferencias; categorías/ubicaciones/lotes/movimientos/umbrales/reservas; items y registros de compra; incidencias, documentos/permisos, notificaciones y auditoría. Los movimientos usarán transacción, idempotency key única por hogar y control de concurrencia. Las entidades privadas añadirán ACL explícita; no se confiará solo en filtros del cliente.
 
@@ -65,4 +65,6 @@ Swagger en `/swagger`. Los errores usan códigos HTTP; antes de producción se n
 
 ## Límites explícitos de esta versión
 
-No están implementados aún: refresh token, borrado, recurrencias, rotaciones, comentarios, fotografías de incidencias, lotes por caducidad, reservas de ingredientes, sugerencias automáticas, SignalR, cola offline, documentos, archivos, notificaciones, escáner y autorización granular. La API de recetas ya existe; su editor completo en la app queda para el siguiente incremento.
+La API permite adjuntar a incidencias imágenes, PDF, texto y documentos de Office de hasta 10 MB. Los metadatos se guardan en PostgreSQL y el contenido en almacenamiento privado configurable (`AttachmentStorage:Root`); la descarga vuelve a comprobar membresía y `HomeId`, y solo el autor o un administrador puede borrar el archivo. En producción este almacenamiento debe sustituirse por un servicio de objetos persistente y privado.
+
+No están implementados aún: refresh token, borrado general, recurrencias, rotaciones, comentarios, lotes por caducidad, reservas de ingredientes, sugerencias automáticas, SignalR, cola offline, documentos compartidos independientes, notificaciones, escáner y autorización granular. La API de recetas ya existe; su editor completo en la app queda para el siguiente incremento. El cliente móvil no está presente en este checkout porque `apps/mobile` apunta a un gitlink sin configuración de submódulo, por lo que la interfaz de adjuntos queda pendiente hasta restaurarlo.

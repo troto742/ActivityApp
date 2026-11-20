@@ -1,17 +1,17 @@
 {
   "format": 1,
   "restore": {
-    "D:\\Projects\\ActivtyApp\\src\\backend\\HomeManager.Api\\HomeManager.Api.csproj": {}
+    "C:\\Users\\Oscar\\Documents\\Projects\\ActivityApp\\src\\backend\\HomeManager.Api\\HomeManager.Api.csproj": {}
   },
   "projects": {
-    "D:\\Projects\\ActivtyApp\\src\\backend\\HomeManager.Api\\HomeManager.Api.csproj": {
+    "C:\\Users\\Oscar\\Documents\\Projects\\ActivityApp\\src\\backend\\HomeManager.Api\\HomeManager.Api.csproj": {
       "version": "1.0.0",
       "restore": {
-        "projectUniqueName": "D:\\Projects\\ActivtyApp\\src\\backend\\HomeManager.Api\\HomeManager.Api.csproj",
+        "projectUniqueName": "C:\\Users\\Oscar\\Documents\\Projects\\ActivityApp\\src\\backend\\HomeManager.Api\\HomeManager.Api.csproj",
         "projectName": "HomeManager.Api",
-        "projectPath": "D:\\Projects\\ActivtyApp\\src\\backend\\HomeManager.Api\\HomeManager.Api.csproj",
+        "projectPath": "C:\\Users\\Oscar\\Documents\\Projects\\ActivityApp\\src\\backend\\HomeManager.Api\\HomeManager.Api.csproj",
         "packagesPath": "C:\\Users\\Oscar\\.nuget\\packages\\",
-        "outputPath": "D:\\Projects\\ActivtyApp\\src\\backend\\HomeManager.Api\\obj\\",
+        "outputPath": "C:\\Users\\Oscar\\Documents\\Projects\\ActivityApp\\src\\backend\\HomeManager.Api\\obj\\",
         "projectStyle": "PackageReference",
         "fallbackFolders": [
           "C:\\Program Files (x86)\\Microsoft Visual Studio\\Shared\\NuGetPackages"
@@ -93,7 +93,7 @@
               "privateAssets": "all"
             }
           },
-          "runtimeIdentifierGraphPath": "C:\\Program Files\\dotnet\\sdk\\9.0.308/PortableRuntimeIdentifierGraph.json"
+          "runtimeIdentifierGraphPath": "C:\\Program Files\\dotnet\\sdk\\9.0.306/PortableRuntimeIdentifierGraph.json"
         }
       }
     }
