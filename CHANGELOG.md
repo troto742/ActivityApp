@@ -1,0 +1,108 @@
+# Registro de cambios
+
+Este documento recoge los cambios relevantes de Home Manager. Se mantiene siguiendo una estructura inspirada en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/).
+
+## Cambios sin publicar
+
+### Añadido
+
+- Página de registro de cambios del proyecto.
+- Regla de desarrollo que obliga a actualizar este documento en cada bloque de trabajo.
+- Scripts para respaldar PostgreSQL y los archivos privados con manifiesto y hashes SHA-256.
+- Restauración segura en una base alternativa y prueba automática de recuperación sobre destinos temporales.
+- Guía de operación, retención, cifrado y comprobación periódica de las copias.
+- Identidad visual propia de Home Manager para icono, splash y Android adaptive icon.
+- Identificadores Android/iOS, perfiles Expo Build y envío controlado a tiendas mediante `eas.json`.
+- Development build con `expo-dev-client` y preflight automatizado para publicación móvil.
+- Guía de publicación, pruebas internas, firma y requisitos pendientes de las cuentas de Apple, Google y Expo.
+- Eliminación de cuenta dentro de la app con reautenticación, confirmación destructiva y revocación inmediata del JWT.
+- Limpieza de hogares exclusivos y conservación segura de hogares compartidos con sucesión de administración.
+- Borradores de política de privacidad, eliminación web y fichas de Google Play/App Store basados en los datos realmente tratados.
+- Pruebas de integración para eliminación completa, rechazo de contraseña incorrecta y continuidad de hogares compartidos.
+- Refresh tokens rotatorios con almacenamiento de hash, migración de base de datos y renovación automática en móvil y web.
+- Pruebas de integración para rotación, reutilización y cierre de sesión, y pruebas de cliente para renovación concurrente y credenciales revocadas.
+- Selector accesible para cambiar entre hogares, persistencia del hogar activo y alta de hogares adicionales mediante modal.
+- Pruebas de interfaz para selección, estado activo y creación de hogares.
+- Edición de nombre y correo con confirmación de contraseña, cambio seguro de contraseña y migración de versión de sesión.
+- Pruebas de integración para actualización de perfil, correo duplicado e invalidación de todas las sesiones tras cambiar la contraseña.
+- Gestión accesible de miembros y roles del hogar, con promoción, degradación, salida y expulsión desde la aplicación.
+- Pruebas de autorización para roles, pérdida de acceso y protección del último administrador.
+- Flujo completo de invitaciones con enlace profundo, uso manual del token, selección automática del hogar y posibilidad de compartir desde la aplicación.
+- Pruebas de invitaciones para correo destinatario, idempotencia previa, aceptación única y enlaces móviles.
+- Recuperación de contraseña desde la pantalla de acceso, mediante enlace profundo o token manual y entrega SMTP configurable.
+- Migración y pruebas de integración para tokens de recuperación sustituidos, de un solo uso, almacenados como hash y con revocación de sesiones.
+- Imagen Docker multi-stage del backend, ejecutada como usuario no privilegiado y con healthcheck de PostgreSQL.
+- Plantilla de despliegue con migraciones controladas, volúmenes persistentes y ejemplo de secretos mediante variables de entorno.
+- Guía de despliegue del backend detrás de HTTPS y comprobación real del contenedor contra PostgreSQL aislado.
+- Flujo de GitHub Actions para backend, PostgreSQL efímero, Expo Doctor, lint, TypeScript, Jest, exportación web y construcción Docker.
+- Configuración semanal de Dependabot para NuGet, npm, GitHub Actions e imágenes Docker.
+- Prueba E2E con Playwright que recorre registro, creación de hogar, cierre de sesión y nuevo acceso contra PostgreSQL aislado.
+- Ejecutor reproducible que aplica migraciones, arranca API y web en puertos separados y limpia todos los recursos temporales.
+- Cierre técnico de la Fase 5, con publicación externa documentada como único bloque pendiente.
+
+### Cambiado
+
+- El README enlaza ahora al registro de cambios.
+- Las dependencias transitivas se actualizaron sin cambios incompatibles, eliminando el aviso crítico de `npm audit`.
+
+### Corregido
+
+- Las sesiones caducadas o revocadas eliminan ahora el token local, limpian la caché y devuelven al acceso en vez de dejar la aplicación intentando reconectar indefinidamente.
+- El backend acepta Expo web desde cualquier puerto local de desarrollo, incluido el 8082 que Metro propone cuando el 8081 está ocupado.
+- TypeScript ignora las carpetas de exportación web para que su regeneración no interfiera con la comprobación de tipos.
+- Swagger queda oculto en producción y CORS solo permite los orígenes públicos configurados; los puertos loopback dinámicos se conservan para desarrollo.
+- Los formularios de cuenta y la selección inicial de hogar ya no provocan actualizaciones de estado síncronas dentro de efectos de React.
+- Jest y Playwright usan directorios de pruebas separados para evitar que un corredor intente ejecutar las pruebas del otro.
+- Los artefactos generados `bin` y `obj` dejan de estar versionados y continúan excluidos mediante `.gitignore`.
+
+### Seguridad
+
+- Se documentaron los avisos moderados restantes de herramientas Expo/Jest; no se aplica la corrección forzada porque degradaría el proyecto de SDK 58 a SDK 52.
+- Los JWT de acceso duran 15 minutos; los refresh tokens duran 30 días, rotan en cada uso y una reutilización revoca toda la familia comprometida.
+- Cada JWT incorpora una versión contrastada con la cuenta; cambiar la contraseña incrementa esa versión y revoca inmediatamente JWT y refresh tokens anteriores.
+- Las operaciones administrativas de miembros se serializan por hogar y limpian permisos y recursos privados para evitar hogares sin administrador o datos huérfanos.
+- Los tokens de invitación usan 256 bits aleatorios y el backend exige que la cuenta autenticada coincida con el correo destinatario.
+- Las solicitudes de recuperación no revelan si el correo existe; restablecer la contraseña invalida todos los JWT y refresh tokens anteriores.
+
+## 2026-11-26 — Fases 4 y 5
+
+### Añadido
+
+- Documentos compartidos públicos para el hogar o privados mediante permisos por usuario.
+- Lotes de inventario, fechas de caducidad y alertas de stock bajo.
+- Recordatorios personales, registro de dispositivos y notificaciones Expo.
+- Códigos de barras y escáner contextual para productos.
+- Sincronización entre dispositivos mediante SignalR.
+- Cola offline persistente con compactación, reintentos e idempotencia.
+- Proyecto de pruebas de integración con xUnit, Testcontainers y PostgreSQL 17.
+- Pruebas móviles con Jest y React Native Testing Library.
+- Mejoras de accesibilidad, adaptación a distintos tamaños de pantalla y objetivos táctiles mínimos.
+- Limitación de intentos de autenticación por dirección IP.
+- Respuestas Problem Details para errores internos.
+- Identificadores de correlación, registro de latencia y cabeceras HTTP defensivas.
+- Sondas separadas de proceso vivo y disponibilidad de PostgreSQL.
+
+### Cambiado
+
+- Los conflictos de serialización concurrente de inventario se convierten en respuestas HTTP 409.
+- Las consultas móviles se invalidan de forma selectiva cuando SignalR comunica cambios remotos.
+- La clave JWT debe tener al menos 32 bytes y la clave de desarrollo se rechaza en producción.
+
+### Corregido
+
+- Aislamiento entre hogares para productos, tareas, incidencias, compras, lotes, adjuntos y documentos privados.
+- Prevención de stock negativo ante retiradas concurrentes.
+- Cancelación automática de recordatorios cuando se completa una tarea.
+
+## Historial anterior
+
+- `bdbd1a3`: adjuntos de incidencias y migración correspondiente.
+- `c1f45f3`: integración de la aplicación móvil en el monorepositorio.
+- `43c79ee`: documentación inicial de fases y funciones.
+- `0897d87`: creación inicial del proyecto.
+
+## Cómo mantener este registro
+
+Cada cambio debe añadirse primero a **Cambios sin publicar**, bajo una de estas categorías: `Añadido`, `Cambiado`, `Corregido`, `Seguridad`, `Eliminado` o `Obsoleto`. No se deben crear categorías vacías.
+
+Al preparar una versión, hay que mover esas entradas a una sección con fecha `AAAA-MM-DD` y dejar **Cambios sin publicar** listo para el siguiente bloque.

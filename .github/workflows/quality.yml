@@ -1,0 +1,128 @@
+name: Calidad
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: quality-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: Backend y PostgreSQL
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Descargar código
+        uses: actions/checkout@v7
+
+      - name: Instalar .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 9.0.x
+
+      - name: Restaurar dependencias
+        run: dotnet restore HomeManager.sln
+
+      - name: Compilar
+        run: dotnet build HomeManager.sln --configuration Release --no-restore
+
+      - name: Ejecutar pruebas de integración
+        run: dotnet test HomeManager.sln --configuration Release --no-build --logger "console;verbosity=normal"
+
+  mobile:
+    name: Expo, TypeScript y web
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: apps/mobile
+    steps:
+      - name: Descargar código
+        uses: actions/checkout@v7
+
+      - name: Instalar Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/mobile/package-lock.json
+
+      - name: Instalar dependencias exactas
+        run: npm ci
+
+      - name: Comprobar dependencias Expo
+        run: npx expo-doctor
+
+      - name: Comprobar estilo
+        run: npm run lint
+
+      - name: Comprobar TypeScript
+        run: npx tsc --noEmit
+
+      - name: Ejecutar pruebas de interfaz y módulos
+        run: npm test -- --runInBand
+
+      - name: Exportar aplicación web
+        env:
+          EXPO_PUBLIC_API_URL: https://api.example.invalid
+        run: npx expo export --platform web --output-dir dist-verification
+
+  container:
+    name: Imagen de producción
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Descargar código
+        uses: actions/checkout@v7
+
+      - name: Preparar Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Construir imagen sin publicar
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          push: false
+          tags: homemanager-api:verification
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  e2e:
+    name: Navegador, API y PostgreSQL
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    needs: [backend, mobile]
+    steps:
+      - name: Descargar código
+        uses: actions/checkout@v7
+
+      - name: Instalar .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 9.0.x
+
+      - name: Instalar Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/mobile/package-lock.json
+
+      - name: Instalar dependencias exactas
+        working-directory: apps/mobile
+        run: npm ci
+
+      - name: Instalar Chromium y dependencias del sistema
+        working-directory: apps/mobile
+        run: npx playwright install --with-deps chromium
+
+      - name: Ejecutar prueba de navegador completa
+        shell: pwsh
+        run: ./scripts/e2e/Test-WebE2E.ps1

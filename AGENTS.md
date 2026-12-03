@@ -2,9 +2,9 @@
 
 ## Estado actual
 
-El proyecto se encuentra en la **Fase 4: funciones complementarias**, con un primer vertical funcional de incidencias domésticas terminado.
+El proyecto ha completado la **Fase 4: funciones complementarias** y el cierre técnico de la **Fase 5: calidad y publicación**. El repositorio está preparado para despliegue y builds; quedan únicamente operaciones externas con las cuentas de hosting, Expo, Apple y Google.
 
-Fecha de actualización: 20 de noviembre de 2026.
+Fecha de actualización: 3 de diciembre de 2026.
 
 ## Fases completadas
 
@@ -24,10 +24,7 @@ Implementado:
 
 Pendiente de endurecimiento:
 
-- Refresh tokens rotatorios.
-- Permisos configurables y autorización granular.
-- Recuperación de contraseña.
-- Edición completa del perfil y cambio entre varios hogares desde la interfaz.
+- Permisos configurables por recurso más allá de los roles Admin y Member.
 
 ### Fase 2 — Organización doméstica
 
@@ -70,7 +67,6 @@ Implementado:
 Pendiente:
 
 - Editor móvil completo de recetas.
-- Lotes y fechas de caducidad.
 - Categorías y ubicaciones configurables.
 - Reservas de ingredientes.
 - Cálculo de faltantes para menús.
@@ -88,20 +84,101 @@ Implementado en esta fase:
 - Fecha de resolución.
 - Conversión idempotente de una incidencia en tarea.
 - Acceso secundario a incidencias, sin añadir una sexta pestaña principal.
+- API de fotografías y archivos asociados a incidencias (subida, listado, descarga y borrado autorizado).
+- Archivos privados acotados por hogar, con límite de 10 MB y tipos permitidos.
+- Interfaz móvil y web para seleccionar, subir, abrir, descargar y borrar adjuntos de incidencias.
+- Documentos compartidos para todo el hogar o restringidos mediante permisos por usuario.
+- Gestión móvil y web de documentos, permisos, descarga y borrado autorizado.
+- Lotes de inventario con cantidad, caducidad, código y ubicación opcionales.
+- Entradas y consumos de lote atómicos e idempotentes, sincronizados con el stock total.
+- Alertas por stock bajo y por lotes caducados o próximos a caducar según la zona horaria del hogar.
+- Acceso secundario a alertas y alta de lotes mediante modal en móvil y web.
+- Recordatorios personales para tareas y eventos, persistentes y cancelables.
+- Registro de dispositivos mediante tokens Expo y entrega push desde un servicio en segundo plano.
+- Notificaciones locales como alternativa cuando aún no existe un proyecto EAS configurado.
+- Cancelación automática de recordatorios pendientes al completar una tarea.
+- Códigos de barras únicos por hogar para productos de inventario.
+- Escáner contextual con cámara, búsqueda manual, creación y vinculación de productos.
+- Entrada rápida de una unidad tras reconocer un producto escaneado.
+- Sincronización en tiempo real con SignalR para los recursos de cada hogar.
+- Hub autenticado con JWT, grupos aislados por hogar y reconexión automática del cliente.
+- Invalidación selectiva de la caché móvil al recibir cambios de otro dispositivo.
+- Cola offline persistente para cambios idempotentes de tareas, inventario, compras, incidencias, documentos y recordatorios.
+- Reintento automático al recuperar Internet, compactación de cambios repetidos y límite de 100 operaciones pendientes.
+- Indicador visible de cambios pendientes y limpieza segura de la cola al cerrar sesión.
 
 Siguiente trabajo recomendado, en este orden:
 
-1. Fotografías y archivos asociados a incidencias.
-2. Documentos compartidos con permisos privados por hogar y usuario.
-3. Alertas de stock bajo y caducidad.
-4. Notificaciones push y recordatorios.
-5. Escaneo de códigos de barras.
-6. SignalR para actualizaciones entre dispositivos.
-7. Cola offline e idempotencia del cliente.
+1. Vincular el proyecto con la cuenta Expo y configurar la URL HTTPS de producción.
+2. Ejecutar builds internos Android/iOS y completar pruebas en dispositivos físicos.
+3. Crear las fichas de Google Play y App Store Connect y realizar el envío a pruebas cerradas.
 
 ## Fase 5 — Calidad y publicación
 
-Todavía no iniciada.
+Cierre técnico completado. Pendiente de ejecución externa: despliegue HTTPS, builds firmados, pruebas en dispositivos y envío a tiendas.
+
+Implementado:
+
+- Proyecto xUnit de integración incluido en `HomeManager.sln`.
+- PostgreSQL 17 efímero mediante Testcontainers, sin usar la base local.
+- Aplicación automática de migraciones antes de las pruebas.
+- Prueba de aislamiento de productos entre hogares.
+- Prueba de idempotencia de movimientos de inventario.
+- Prueba de retiradas concurrentes y prevención de stock negativo.
+- Conversión de conflictos de serialización concurrente en respuesta HTTP 409.
+- Pruebas de aislamiento de tareas e incidencias entre hogares.
+- Prueba de documentos privados ocultos y concesión explícita de acceso.
+- Prueba de recordatorios personales entre miembros del mismo hogar.
+- Prueba multiusuario de SignalR con recepción entre miembros y rechazo de usuarios externos.
+- Jest configurado con `jest-expo` para pruebas del cliente.
+- Cola offline extraída a un módulo comprobable con persistencia, compactación y vaciado secuencial.
+- Pruebas unitarias de restauración, compactación, reintento y descarte de errores permanentes de la cola offline.
+- Pruebas de aislamiento para listas de compra, lotes de inventario y adjuntos de incidencias.
+- Botones reutilizables con nombre, rol, estado ocupado y estado deshabilitado accesibles.
+- Roles y estados para pestañas, tareas, checklists y selectores de estado.
+- Etiquetas para acceso, cierre de sesión, accesos secundarios, navegación y cierre de modales.
+- Regiones dinámicas para anunciar conexión en directo y operaciones offline pendientes.
+- Objetivos táctiles mínimos de 44 puntos en controles principales.
+- Diseño adaptable al ancho de ventana y al escalado de texto del sistema.
+- Pruebas con React Native Testing Library para semántica y estados de los botones.
+- Validación obligatoria de la clave JWT y rechazo de la clave de desarrollo en producción.
+- Limitación por dirección IP de los intentos de registro e inicio de sesión.
+- Validación defensiva de nombre, correo y longitud de contraseña en el registro.
+- Respuestas `Problem Details` para errores internos sin filtrar detalles sensibles.
+- Identificador de correlación por petición, registro estructurado de estado y latencia y cabeceras HTTP defensivas.
+- Comprobaciones separadas de proceso vivo y disponibilidad real de PostgreSQL.
+- Pruebas de integración para salud, cabeceras, correlación, validación y límite de autenticación.
+- Copias conjuntas de PostgreSQL y archivos privados con manifiesto SHA-256.
+- Restauración en una base alternativa y prueba de recuperación aislada y eliminable.
+- Documentación de retención, almacenamiento externo, cifrado y recuperación operativa.
+- Identidad visual, identificadores nativos y pantalla de arranque de Home Manager.
+- Perfiles Expo Build para desarrollo, simulador, preview y producción con versionado remoto.
+- Preflight automatizado y guía para firma, pruebas internas y envío a Google Play y App Store Connect.
+- Eliminación de cuenta con contraseña y confirmación explícita desde un acceso secundario.
+- Revocación de tokens de cuentas eliminadas, limpieza de hogares exclusivos y sucesión administrativa en hogares compartidos.
+- Borradores de privacidad, declaración de datos y ficha de tiendas pendientes únicamente de datos legales y URLs públicas.
+- Refresh tokens rotatorios almacenados mediante hash, con detección de reutilización y revocación de la familia comprometida.
+- Renovación automática de sesión en móvil y web, almacenamiento seguro y revocación del refresh token al cerrar sesión.
+- Pruebas de integración y cliente para rotación, reutilización, cierre y renovación concurrente de sesión.
+- Selector accesible de hogar activo con persistencia local, cambio seguro del contexto de consultas y SignalR y creación de hogares adicionales mediante modal.
+- Edición de nombre y correo con reautenticación, y cambio de contraseña desde la interfaz de cuenta.
+- Versión de seguridad incluida en cada JWT para invalidar inmediatamente todas las sesiones al cambiar la contraseña.
+- Pruebas de perfil, correo duplicado, contraseña y revocación conjunta de JWT y refresh tokens.
+- Gestión de miembros y roles Admin/Member desde un acceso secundario, con promoción, degradación, salida y expulsión autorizadas en backend.
+- Protección transaccional del último administrador y limpieza de asignaciones, recordatorios, permisos y documentos privados al retirar un miembro.
+- Pruebas de autorización para cambios de rol, pérdida de acceso y conservación obligatoria de una persona administradora.
+- Invitaciones creadas desde la gestión de miembros mediante enlaces profundos `homemanager://`, reutilizables hasta su aceptación y con caducidad de siete días.
+- Aceptación desde enlace o token en móvil y web, selección automática del hogar incorporado y comprobación del correo destinatario en backend.
+- Pruebas de enlaces, correo incorrecto, reutilización previa, aceptación única y rechazo de miembros ya incorporados.
+- Recuperación de contraseña con tokens aleatorios de un solo uso, hash en PostgreSQL, caducidad configurable y entrega SMTP en producción.
+- Apertura mediante enlace profundo `homemanager://reset-password` o token manual, y revocación inmediata de JWT y refresh tokens al restablecer.
+- Pruebas de sustitución de solicitudes anteriores, uso único, política de contraseña y cierre de sesiones existentes.
+- Imagen Docker multi-stage del backend ejecutada como usuario no privilegiado y con healthcheck de disponibilidad.
+- Plantilla de producción con PostgreSQL, migraciones controladas, volúmenes persistentes y exposición local para proxy HTTPS.
+- CORS configurable por origen en producción y Swagger deshabilitado fuera de entornos de desarrollo y pruebas.
+- Integración continua para compilar y probar backend, cliente Expo, exportación web e imagen Docker en cada pull request y cambio de `main`.
+- Revisión semanal automatizada de dependencias NuGet, npm, GitHub Actions e imágenes Docker mediante Dependabot.
+- Prueba E2E con Chromium del registro, creación de hogar, cierre de sesión y nuevo acceso contra API y PostgreSQL desechables.
 
 Debe incluir:
 
@@ -149,6 +226,7 @@ npx expo start --web --clear
 - Mantener Inicio, Agenda, Tareas, Menú e Inventario como navegación principal. Compras, incidencias, documentos y configuración deben ser accesos secundarios o contextuales.
 - No presentar funciones pendientes mediante botones decorativos o datos simulados.
 - Al añadir entidades, generar y aplicar una migración de EF Core.
+- Actualizar `CHANGELOG.md` en cada bloque de trabajo. Anotar los cambios bajo `Cambios sin publicar` antes de entregar, usando las categorías Añadido, Cambiado, Corregido, Seguridad, Eliminado u Obsoleto según corresponda.
 - Antes de entregar cambios, ejecutar:
 
 ```powershell

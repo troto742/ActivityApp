@@ -1,109 +1,4916 @@
-import { QueryClient, QueryClientProvider, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import * as SecureStore from 'expo-secure-store';
-import { StatusBar } from 'expo-status-bar';
-import { useEffect, useState } from 'react';
-import { ActivityIndicator, Alert, Modal, Platform, Pressable, SafeAreaView, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import {
+  QueryClient,
+  QueryClientProvider,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
+import AsyncStorage from "@react-native-async-storage/async-storage";
+import NetInfo from "@react-native-community/netinfo";
+import {
+  HubConnectionBuilder,
+  HubConnectionState,
+  LogLevel,
+} from "@microsoft/signalr";
+import {
+  CameraView,
+  useCameraPermissions,
+  type BarcodeScanningResult,
+} from "expo-camera";
+import Constants from "expo-constants";
+import * as DocumentPicker from "expo-document-picker";
+import { File, Paths } from "expo-file-system";
+import * as Linking from "expo-linking";
+import * as Notifications from "expo-notifications";
+import * as SecureStore from "expo-secure-store";
+import * as Sharing from "expo-sharing";
+import { StatusBar } from "expo-status-bar";
+import { useEffect, useState } from "react";
+import {
+  ActivityIndicator,
+  Alert,
+  Modal,
+  Platform,
+  Pressable,
+  SafeAreaView,
+  Share,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  useWindowDimensions,
+  View,
+} from "react-native";
+import { AccessibleButton } from "./AccessibleButton";
+import { createAuthSessionManager } from "./authSession";
+import { HomeSwitcher } from "./HomeSwitcher";
+import {
+  getInvitationToken,
+  getPasswordResetToken,
+} from "./invitationLink";
+import { createOfflineQueue } from "./offlineQueue";
 
-const API = process.env.EXPO_PUBLIC_API_URL ?? (Platform.OS === 'web' ? 'http://localhost:5080' : 'http://10.0.2.2:5080');
+const API =
+  process.env.EXPO_PUBLIC_API_URL ??
+  (Platform.OS === "web" ? "http://localhost:5080" : "http://10.0.2.2:5080");
 const client = new QueryClient();
-type Home={id:string;name:string;role:string}; type Kind='tasks'|'events'|'meals'|'products'|'shopping-lists';
+type Home = { id: string; name: string; role: string };
+type Kind = "tasks" | "events" | "meals" | "products" | "shopping-lists";
+
+if (Platform.OS !== "web")
+  Notifications.setNotificationHandler({
+    handleNotification: async () => ({
+      shouldPlaySound: true,
+      shouldSetBadge: false,
+      shouldShowBanner: true,
+      shouldShowList: true,
+    }),
+  });
 
 const sessionStorage = {
-  get: (key:string) => Platform.OS === 'web' ? Promise.resolve(globalThis.localStorage?.getItem(key) ?? null) : SecureStore.getItemAsync(key),
-  set: (key:string,value:string) => Platform.OS === 'web' ? Promise.resolve(globalThis.localStorage?.setItem(key,value)) : SecureStore.setItemAsync(key,value),
-  remove: (key:string) => Platform.OS === 'web' ? Promise.resolve(globalThis.localStorage?.removeItem(key)) : SecureStore.deleteItemAsync(key),
+  get: (key: string) =>
+    Platform.OS === "web"
+      ? Promise.resolve(globalThis.localStorage?.getItem(key) ?? null)
+      : SecureStore.getItemAsync(key),
+  set: (key: string, value: string) =>
+    Platform.OS === "web"
+      ? Promise.resolve(globalThis.localStorage?.setItem(key, value))
+      : SecureStore.setItemAsync(key, value),
+  remove: (key: string) =>
+    Platform.OS === "web"
+      ? Promise.resolve(globalThis.localStorage?.removeItem(key))
+      : SecureStore.deleteItemAsync(key),
 };
 
-async function request(path:string, options:RequestInit={}) { const token=await sessionStorage.get('accessToken'); const response=await fetch(`${API}${path}`,{...options,headers:{'Content-Type':'application/json',...(token?{Authorization:`Bearer ${token}`}:{})}}); if(!response.ok) throw new Error((await response.text())||`Error ${response.status}`); return response.status===204?null:response.json(); }
+let unauthorizedListener: (() => void) | null = null;
+const authSession = createAuthSessionManager({ api: API, storage: sessionStorage });
+const clearAuthSession = authSession.clear;
+const getAccessToken = authSession.getAccessToken;
+const refreshAccessToken = authSession.refresh;
+const storeAuthSession = authSession.store;
 
-function Login({onDone}:{onDone:()=>void}){ const [register,setRegister]=useState(false),[name,setName]=useState(''),[email,setEmail]=useState(''),[password,setPassword]=useState(''); const mutation=useMutation({mutationFn:async()=>{if(register) await request('/api/auth/register',{method:'POST',body:JSON.stringify({name,email,password})}); const result=await request('/api/auth/login',{method:'POST',body:JSON.stringify({email,password})}); await sessionStorage.set('accessToken',result.accessToken);},onSuccess:onDone,onError:e=>Alert.alert('No se pudo acceder',e.message)}); return <SafeAreaView style={styles.center}><Text style={styles.brand}>Home Manager</Text><Text style={styles.subtitle}>Tu hogar, en calma y en común.</Text>{register&&<TextInput style={styles.input} placeholder="Nombre" value={name} onChangeText={setName}/>}<TextInput style={styles.input} placeholder="Correo" autoCapitalize="none" value={email} onChangeText={setEmail}/><TextInput style={styles.input} placeholder="Contraseña" secureTextEntry value={password} onChangeText={setPassword}/><Button label={mutation.isPending?'Un momento…':register?'Crear cuenta':'Entrar'} onPress={()=>mutation.mutate()}/><Pressable onPress={()=>setRegister(!register)}><Text style={styles.link}>{register?'Ya tengo cuenta':'Crear una cuenta'}</Text></Pressable></SafeAreaView>}
-
-type CalendarItem={id:string;title:string;startsAt?:string;dueAt?:string;status?:string};
-type Member={userId:string;name:string;email:string;role:string};
-type ChecklistItem={id:string;title:string;isCompleted:boolean;position:number};
-type TaskItem=CalendarItem&{description?:string;priority:string;assignedUserId?:string;checklist:ChecklistItem[]};
-function AgendaCalendar({events,tasks,isLoading}:{events:CalendarItem[];tasks:CalendarItem[];isLoading:boolean}){
-  const today=new Date();
-  const [month,setMonth]=useState(new Date(today.getFullYear(),today.getMonth(),1));
-  const [selected,setSelected]=useState(toDateKey(today));
-  const first=new Date(month.getFullYear(),month.getMonth(),1);
-  const offset=(first.getDay()+6)%7;
-  const cells=Array.from({length:42},(_,index)=>new Date(month.getFullYear(),month.getMonth(),index-offset+1));
-  const entries=[...events.map(x=>({...x,kind:'Evento',date:x.startsAt})),...tasks.map(x=>({...x,kind:'Tarea',date:x.dueAt}))].filter(x=>x.date);
-  const selectedEntries=entries.filter(x=>toDateKey(new Date(x.date!))===selected);
-  const moveMonth=(amount:number)=>setMonth(current=>new Date(current.getFullYear(),current.getMonth()+amount,1));
-  if(isLoading)return <ActivityIndicator/>;
-  return <ScrollView contentContainerStyle={styles.calendarScroll}>
-    <View style={styles.monthHeader}><Pressable onPress={()=>moveMonth(-1)} style={styles.monthButton}><Text style={styles.monthButtonText}>‹</Text></Pressable><Text style={styles.monthTitle}>{month.toLocaleDateString('es-ES',{month:'long',year:'numeric'})}</Text><Pressable onPress={()=>moveMonth(1)} style={styles.monthButton}><Text style={styles.monthButtonText}>›</Text></Pressable></View>
-    <View style={styles.weekRow}>{['L','M','X','J','V','S','D'].map(day=><Text key={day} style={styles.weekDay}>{day}</Text>)}</View>
-    <View style={styles.calendarGrid}>{cells.map(date=>{const key=toDateKey(date);const dayEntries=entries.filter(x=>toDateKey(new Date(x.date!))===key);const inMonth=date.getMonth()===month.getMonth();return <Pressable key={key} style={[styles.dayCell,key===selected&&styles.selectedDay]} onPress={()=>setSelected(key)}><Text style={[styles.dayNumber,!inMonth&&styles.outsideDay,key===toDateKey(today)&&styles.today]}>{date.getDate()}</Text><View style={styles.dots}>{dayEntries.slice(0,3).map(entry=><View key={`${entry.kind}-${entry.id}`} style={[styles.dot,entry.kind==='Tarea'&&styles.taskDot]}/>)}</View></Pressable>})}</View>
-    <Text style={styles.selectedTitle}>{new Date(`${selected}T12:00:00`).toLocaleDateString('es-ES',{weekday:'long',day:'numeric',month:'long'})}</Text>
-    {selectedEntries.length?selectedEntries.map(entry=><View key={`${entry.kind}-${entry.id}`} style={styles.agendaEntry}><View style={[styles.entryMarker,entry.kind==='Tarea'&&styles.taskMarker]}/><View><Text style={styles.cardTitle}>{entry.title}</Text><Text style={styles.muted}>{entry.kind}{entry.status?` · ${entry.status}`:''}</Text></View></View>):<View style={styles.empty}><Text style={styles.muted}>No hay eventos ni tareas para este día.</Text></View>}
-  </ScrollView>
-}
-function toDateKey(date:Date){const year=date.getFullYear();const month=String(date.getMonth()+1).padStart(2,'0');const day=String(date.getDate()).padStart(2,'0');return `${year}-${month}-${day}`;}
-
-function TaskBoard({tasks,members,homeId,isLoading}:{tasks:TaskItem[];members:Member[];homeId:string;isLoading:boolean}){
-  const qc=useQueryClient();
-  const [checklistDrafts,setChecklistDrafts]=useState<Record<string,string>>({});
-  const [checklistTask,setChecklistTask]=useState<string>();
-  const refresh=()=>{qc.invalidateQueries({queryKey:['tasks',homeId]});qc.invalidateQueries({queryKey:['agenda-tasks',homeId]})};
-  const updateTask=useMutation({mutationFn:({taskId,status}:{taskId:string;status:string})=>request(`/api/homes/${homeId}/tasks/${taskId}`,{method:'PATCH',body:JSON.stringify({status})}),onSuccess:refresh});
-  const toggleItem=useMutation({mutationFn:({taskId,itemId,isCompleted}:{taskId:string;itemId:string;isCompleted:boolean})=>request(`/api/homes/${homeId}/tasks/${taskId}/checklist/${itemId}`,{method:'PATCH',body:JSON.stringify({isCompleted})}),onSuccess:refresh});
-  const addItem=useMutation({mutationFn:({taskId,title}:{taskId:string;title:string})=>request(`/api/homes/${homeId}/tasks/${taskId}/checklist`,{method:'POST',body:JSON.stringify({title})}),onSuccess:(_,variables)=>{setChecklistDrafts(current=>({...current,[variables.taskId]:''}));setChecklistTask(undefined);refresh()}});
-  if(isLoading)return <ActivityIndicator/>;
-  if(!tasks.length)return <View style={styles.empty}><Text style={styles.cardTitle}>Todo al día</Text><Text style={styles.muted}>Añade una tarea y asígnala a alguien del hogar.</Text></View>;
-  const activeDraft=checklistTask?checklistDrafts[checklistTask]??'':'';
-  return <><ScrollView contentContainerStyle={{gap:12,paddingBottom:40}}>{tasks.map(task=>{const completed=task.status==='Completed';const member=members.find(x=>x.userId===task.assignedUserId);return <View key={task.id} style={[styles.card,completed&&styles.completedCard]}><View style={styles.taskHeader}><Pressable style={[styles.checkButton,completed&&styles.checkButtonDone]} onPress={()=>updateTask.mutate({taskId:task.id,status:completed?'Pending':'Completed'})}><Text style={styles.checkText}>{completed?'✓':''}</Text></Pressable><View style={{flex:1}}><Text style={[styles.cardTitle,completed&&styles.completedText]}>{task.title}</Text><Text style={styles.muted}>{member?.name??'Sin asignar'} · {task.dueAt?new Date(task.dueAt).toLocaleDateString('es-ES'):'Sin fecha'} · {priorityLabels[task.priority]??task.priority}</Text></View></View>{task.checklist?.sort((a,b)=>a.position-b.position).map(item=><Pressable key={item.id} style={styles.checklistRow} onPress={()=>toggleItem.mutate({taskId:task.id,itemId:item.id,isCompleted:!item.isCompleted})}><View style={[styles.smallCheck,item.isCompleted&&styles.smallCheckDone]}><Text style={styles.smallCheckText}>{item.isCompleted?'✓':''}</Text></View><Text style={[styles.checklistText,item.isCompleted&&styles.completedText]}>{item.title}</Text></Pressable>)}<Pressable style={styles.addStepButton} onPress={()=>setChecklistTask(task.id)}><Text style={styles.addStepButtonText}>＋ Añadir paso</Text></Pressable><View style={styles.statusRow}>{(['Pending','InProgress','Postponed'] as const).map(status=><Pressable key={status} style={[styles.statusChip,task.status===status&&styles.statusChipActive]} onPress={()=>updateTask.mutate({taskId:task.id,status})}><Text style={styles.statusText}>{statusLabels[status]}</Text></Pressable>)}</View></View>})}</ScrollView><Modal visible={!!checklistTask} transparent animationType="fade" onRequestClose={()=>setChecklistTask(undefined)}><View style={styles.modalBackdrop}><View style={styles.modalCard}><View style={styles.modalHeader}><Text style={styles.modalTitle}>Añadir paso</Text><Pressable style={styles.closeButton} onPress={()=>setChecklistTask(undefined)}><Text style={styles.closeButtonText}>×</Text></Pressable></View><Text style={styles.fieldLabel}>Descripción del paso</Text><TextInput autoFocus style={styles.input} placeholder="Ej. Limpiar el lavabo" value={activeDraft} onChangeText={value=>checklistTask&&setChecklistDrafts(current=>({...current,[checklistTask]:value}))}/><View style={styles.modalActions}><Pressable style={styles.secondaryButton} onPress={()=>setChecklistTask(undefined)}><Text style={styles.secondaryButtonText}>Cancelar</Text></Pressable><Pressable style={[styles.button,(!activeDraft.trim()||addItem.isPending)&&styles.disabledButton]} disabled={!activeDraft.trim()||addItem.isPending} onPress={()=>checklistTask&&addItem.mutate({taskId:checklistTask,title:activeDraft})}><Text style={styles.buttonText}>Añadir</Text></Pressable></View></View></View></Modal></>
-}
-const statusLabels:Record<string,string>={Pending:'Pendiente',InProgress:'En proceso',Completed:'Completada',Postponed:'Aplazada'};
-const priorityLabels:Record<string,string>={Low:'Baja',Normal:'Normal',High:'Alta',Urgent:'Urgente'};
-
-type ProductItem={id:string;name:string;quantity:number;unit:string;minimumQuantity:number;location?:string};
-function InventoryBoard({products,homeId,isLoading}:{products:ProductItem[];homeId:string;isLoading:boolean}){
-  const qc=useQueryClient();
-  const movement=useMutation({mutationFn:({productId,delta}:{productId:string;delta:number})=>request(`/api/homes/${homeId}/products/${productId}/movements`,{method:'POST',body:JSON.stringify({quantityDelta:delta,reason:'ManualAdjustment',idempotencyKey:`mobile-${Date.now()}-${Math.random()}`})}),onSuccess:()=>qc.invalidateQueries({queryKey:['products',homeId]}),onError:error=>Alert.alert('No se pudo actualizar el stock',error.message)});
-  if(isLoading)return <ActivityIndicator/>;
-  if(!products.length)return <View style={styles.empty}><Text style={styles.cardTitle}>Inventario vacío</Text><Text style={styles.muted}>Añade el primer producto desde el botón superior.</Text></View>;
-  return <ScrollView contentContainerStyle={{gap:12,paddingBottom:40}}>{products.map(product=>{const low=product.quantity<=product.minimumQuantity;return <View key={product.id} style={styles.card}><View style={styles.inventoryHeader}><View style={{flex:1}}><Text style={styles.cardTitle}>{product.name}</Text><Text style={styles.muted}>{product.location??'Sin ubicación'}{low?' · Stock bajo':''}</Text></View><View style={[styles.stockBadge,low&&styles.lowStockBadge]}><Text style={styles.stockNumber}>{product.quantity}</Text><Text style={styles.stockUnit}>{product.unit}</Text></View></View><View style={styles.stockActions}><Pressable style={styles.stockAction} onPress={()=>movement.mutate({productId:product.id,delta:-1})}><Text style={styles.stockActionText}>− Retirar</Text></Pressable><Pressable style={styles.stockAction} onPress={()=>movement.mutate({productId:product.id,delta:1})}><Text style={styles.stockActionText}>＋ Añadir</Text></Pressable></View></View>})}</ScrollView>
+async function request(
+  path: string,
+  options: RequestInit = {},
+  allowRefresh = true,
+) {
+  const token = await getAccessToken();
+  const isFormData = options.body instanceof FormData;
+  const response = await fetch(`${API}${path}`, {
+    ...options,
+    headers: {
+      ...(!isFormData ? { "Content-Type": "application/json" } : {}),
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+  });
+  if (!response.ok) {
+    const message = (await response.text()) || `Error ${response.status}`;
+    if (
+      response.status === 401 &&
+      token &&
+      allowRefresh &&
+      !path.startsWith("/api/auth/")
+    ) {
+      const refreshedToken = await refreshAccessToken();
+      if (refreshedToken) return request(path, options, false);
+    }
+    if (response.status === 401 && token && !path.startsWith("/api/auth/")) {
+      await clearAuthSession();
+      unauthorizedListener?.();
+    }
+    throw new Error(message);
+  }
+  return response.status === 204 ? null : response.json();
 }
 
-type ShoppingItem={id:string;name:string;quantity:number;unit:string;isPurchased:boolean;isReceived:boolean};
-type ShoppingListItem={id:string;name:string;items:ShoppingItem[]};
-function ShoppingBoard({lists,homeId,isLoading}:{lists:ShoppingListItem[];homeId:string;isLoading:boolean}){
-  const qc=useQueryClient();const [activeList,setActiveList]=useState<string>();const [itemName,setItemName]=useState('');
-  const refresh=()=>qc.invalidateQueries({queryKey:['shopping-lists',homeId]});
-  const addItem=useMutation({mutationFn:()=>request(`/api/homes/${homeId}/shopping-lists/${activeList}/items`,{method:'POST',body:JSON.stringify({name:itemName,quantity:1,unit:'unidad'})}),onSuccess:()=>{setItemName('');setActiveList(undefined);refresh()}});
-  const toggle=useMutation({mutationFn:({listId,item}:{listId:string;item:ShoppingItem})=>request(`/api/homes/${homeId}/shopping-lists/${listId}/items/${item.id}`,{method:'PATCH',body:JSON.stringify({isPurchased:!item.isPurchased})}),onSuccess:refresh});
-  const receive=useMutation({mutationFn:(listId:string)=>request(`/api/homes/${homeId}/shopping-lists/${listId}/receive`,{method:'POST',body:JSON.stringify({idempotencyKey:`receipt-${Date.now()}-${Math.random()}`})}),onSuccess:refresh});
-  if(isLoading)return <ActivityIndicator/>;
-  if(!lists.length)return <View style={styles.empty}><Text style={styles.cardTitle}>No hay listas</Text><Text style={styles.muted}>Crea una lista de compra desde el botón superior.</Text></View>;
-  return <><ScrollView contentContainerStyle={{gap:14,paddingBottom:40}}>{lists.map(list=><View key={list.id} style={styles.card}><View style={styles.inventoryHeader}><View><Text style={styles.cardTitle}>{list.name}</Text><Text style={styles.muted}>{list.items?.filter(x=>!x.isPurchased).length??0} pendientes</Text></View><Pressable style={styles.smallPrimaryButton} onPress={()=>setActiveList(list.id)}><Text style={styles.smallPrimaryText}>＋ Producto</Text></Pressable></View>{list.items?.map(item=><Pressable key={item.id} style={styles.shoppingRow} onPress={()=>toggle.mutate({listId:list.id,item})}><View style={[styles.smallCheck,item.isPurchased&&styles.smallCheckDone]}><Text style={styles.smallCheckText}>{item.isPurchased?'✓':''}</Text></View><Text style={[styles.shoppingName,item.isPurchased&&styles.completedText]}>{item.name}</Text><Text style={styles.muted}>{item.quantity} {item.unit}</Text></Pressable>)}{!!list.items?.some(x=>x.isPurchased&&!x.isReceived)&&<Pressable style={styles.receiveButton} onPress={()=>receive.mutate(list.id)}><Text style={styles.receiveButtonText}>Confirmar entrada en casa</Text></Pressable>}</View>)}</ScrollView><Modal visible={!!activeList} transparent animationType="fade" onRequestClose={()=>setActiveList(undefined)}><View style={styles.modalBackdrop}><View style={styles.modalCard}><View style={styles.modalHeader}><Text style={styles.modalTitle}>Añadir producto</Text><Pressable style={styles.closeButton} onPress={()=>setActiveList(undefined)}><Text style={styles.closeButtonText}>×</Text></Pressable></View><Text style={styles.fieldLabel}>Producto solicitado</Text><TextInput autoFocus style={styles.input} placeholder="Ej. Leche" value={itemName} onChangeText={setItemName}/><View style={styles.modalActions}><Pressable style={styles.secondaryButton} onPress={()=>setActiveList(undefined)}><Text style={styles.secondaryButtonText}>Cancelar</Text></Pressable><Pressable style={[styles.button,!itemName.trim()&&styles.disabledButton]} disabled={!itemName.trim()} onPress={()=>addItem.mutate()}><Text style={styles.buttonText}>Añadir</Text></Pressable></View></View></View></Modal></>
+function isNetworkError(error: unknown) {
+  return (
+    error instanceof TypeError ||
+    (error instanceof Error &&
+      /network request failed|failed to fetch/i.test(error.message))
+  );
+}
+const offlineQueue = createOfflineQueue({
+  storage: AsyncStorage,
+  isNetworkError,
+  execute: (command) =>
+    request(command.path, { method: command.method, body: command.body }),
+});
+async function queueableRequest(
+  homeId: string,
+  path: string,
+  options: RequestInit,
+) {
+  try {
+    return await request(path, options);
+  } catch (error) {
+    if (!isNetworkError(error)) throw error;
+    await offlineQueue.enqueue(homeId, path, options);
+    return { queued: true };
+  }
 }
 
-type IssueItem={id:string;title:string;description?:string;location?:string;priority:string;status:string;assignedUserId?:string;linkedTaskId?:string};
-function IssuesPanel({homeId,members,onClose}:{homeId:string;members:Member[];onClose:()=>void}){
-  const qc=useQueryClient();const [createOpen,setCreateOpen]=useState(false);const [title,setTitle]=useState('');const [description,setDescription]=useState('');const [location,setLocation]=useState('');const [assignee,setAssignee]=useState<string>();
-  const issues=useQuery<IssueItem[]>({queryKey:['issues',homeId],queryFn:()=>request(`/api/homes/${homeId}/issues`)});const refresh=()=>qc.invalidateQueries({queryKey:['issues',homeId]});
-  const create=useMutation({mutationFn:()=>request(`/api/homes/${homeId}/issues`,{method:'POST',body:JSON.stringify({title,description,location,priority:'Normal',assignedUserId:assignee})}),onSuccess:()=>{setTitle('');setDescription('');setLocation('');setAssignee(undefined);setCreateOpen(false);refresh()}});
-  const update=useMutation({mutationFn:({id,status}:{id:string;status:string})=>request(`/api/homes/${homeId}/issues/${id}`,{method:'PATCH',body:JSON.stringify({status})}),onSuccess:refresh});
-  const createTask=useMutation({mutationFn:(id:string)=>request(`/api/homes/${homeId}/issues/${id}/create-task`,{method:'POST'}),onSuccess:()=>{refresh();qc.invalidateQueries({queryKey:['tasks',homeId]})}});
-  return <View style={{flex:1}}><View style={styles.secondaryHeader}><Pressable style={styles.backButton} onPress={onClose}><Text style={styles.backButtonText}>‹ Volver</Text></Pressable><View><Text style={styles.eyebrow}>MANTENIMIENTO</Text><Text style={styles.modalTitle}>Incidencias</Text></View></View><Pressable style={styles.createButton} onPress={()=>setCreateOpen(true)}><Text style={styles.createButtonPlus}>＋</Text><Text style={styles.createButtonText}>Registrar incidencia</Text></Pressable>{issues.isLoading?<ActivityIndicator/>:<ScrollView contentContainerStyle={{gap:12,paddingBottom:40}}>{issues.data?.length?issues.data.map(issue=>{const member=members.find(x=>x.userId===issue.assignedUserId);return <View key={issue.id} style={styles.card}><View style={styles.inventoryHeader}><View style={{flex:1}}><Text style={styles.cardTitle}>{issue.title}</Text><Text style={styles.muted}>{issue.location??'Sin ubicación'} · {member?.name??'Sin responsable'}</Text></View><View style={[styles.issueBadge,issue.status==='Resolved'&&styles.resolvedBadge]}><Text style={styles.issueBadgeText}>{issueStatusLabels[issue.status]??issue.status}</Text></View></View>{issue.description&&<Text style={styles.issueDescription}>{issue.description}</Text>}<View style={styles.statusRow}>{issue.status!=='Repairing'&&issue.status!=='Resolved'&&<Pressable style={styles.statusChip} onPress={()=>update.mutate({id:issue.id,status:'Repairing'})}><Text style={styles.statusText}>En reparación</Text></Pressable>}{issue.status!=='Resolved'&&<Pressable style={styles.statusChip} onPress={()=>update.mutate({id:issue.id,status:'Resolved'})}><Text style={styles.statusText}>Resolver</Text></Pressable>}{!issue.linkedTaskId&&<Pressable style={styles.statusChip} onPress={()=>createTask.mutate(issue.id)}><Text style={styles.statusText}>Crear tarea</Text></Pressable>}</View></View>}):<View style={styles.empty}><Text style={styles.cardTitle}>Todo funciona</Text><Text style={styles.muted}>No hay incidencias domésticas registradas.</Text></View>}</ScrollView>}<Modal visible={createOpen} transparent animationType="fade" onRequestClose={()=>setCreateOpen(false)}><View style={styles.modalBackdrop}><View style={styles.modalCard}><View style={styles.modalHeader}><Text style={styles.modalTitle}>Nueva incidencia</Text><Pressable style={styles.closeButton} onPress={()=>setCreateOpen(false)}><Text style={styles.closeButtonText}>×</Text></Pressable></View><Text style={styles.fieldLabel}>Qué ocurre</Text><TextInput autoFocus style={styles.input} placeholder="Ej. El grifo pierde agua" value={title} onChangeText={setTitle}/><Text style={styles.fieldLabel}>Descripción</Text><TextInput style={styles.input} placeholder="Añade detalles" value={description} onChangeText={setDescription}/><Text style={styles.fieldLabel}>Ubicación</Text><TextInput style={styles.input} placeholder="Ej. Cocina" value={location} onChangeText={setLocation}/><Text style={styles.fieldLabel}>Responsable</Text><ScrollView horizontal>{members.map(member=><Pressable key={member.userId} style={[styles.memberChip,assignee===member.userId&&styles.memberChipActive]} onPress={()=>setAssignee(member.userId)}><Text>{member.name}</Text></Pressable>)}</ScrollView><View style={styles.modalActions}><Pressable style={styles.secondaryButton} onPress={()=>setCreateOpen(false)}><Text style={styles.secondaryButtonText}>Cancelar</Text></Pressable><Pressable style={[styles.button,!title.trim()&&styles.disabledButton]} disabled={!title.trim()} onPress={()=>create.mutate()}><Text style={styles.buttonText}>Registrar</Text></Pressable></View></View></View></Modal></View>
+function useOfflineQueue(queryClient: QueryClient) {
+  const [count, setCount] = useState(0);
+  useEffect(() => {
+    let active = true;
+    void offlineQueue
+      .read()
+      .then((commands) => active && setCount(commands.length));
+    const subscriber = (nextCount: number, resource?: string) => {
+      setCount(nextCount);
+      if (resource) queryClient.invalidateQueries({ queryKey: [resource] });
+      if (resource === "tasks")
+        queryClient.invalidateQueries({ queryKey: ["agenda-tasks"] });
+      if (resource === "products")
+        queryClient.invalidateQueries({ queryKey: ["alerts"] });
+    };
+    const unsubscribeQueue = offlineQueue.subscribe(subscriber);
+    const unsubscribe = NetInfo.addEventListener((state) => {
+      if (state.isConnected && state.isInternetReachable !== false)
+        void offlineQueue.flush();
+    });
+    return () => {
+      active = false;
+      unsubscribeQueue();
+      unsubscribe();
+    };
+  }, [queryClient]);
+  return count;
 }
-const issueStatusLabels:Record<string,string>={Pending:'Pendiente',Repairing:'En reparación',Resolved:'Resuelta'};
 
-function CreateResourceModal({visible,kind,title,date,assignee,members,isSaving,onTitle,onDate,onAssignee,onClose,onSave}:{visible:boolean;kind:Kind;title:string;date:string;assignee?:string;members:Member[];isSaving:boolean;onTitle:(value:string)=>void;onDate:(value:string)=>void;onAssignee:(value?:string)=>void;onClose:()=>void;onSave:()=>void}){
-  const needsDate=kind==='tasks'||kind==='events'||kind==='meals';
-  return <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}><View style={styles.modalBackdrop}><View style={styles.modalCard}><View style={styles.modalHeader}><View><Text style={styles.eyebrow}>NUEVO</Text><Text style={styles.modalTitle}>{createLabels[kind]}</Text></View><Pressable style={styles.closeButton} onPress={onClose}><Text style={styles.closeButtonText}>×</Text></Pressable></View><Text style={styles.fieldLabel}>{kind==='products'?'Nombre del producto':kind==='shopping-lists'?'Nombre de la lista':'Título'}</Text><TextInput autoFocus style={styles.input} placeholder={createPlaceholders[kind]} value={title} onChangeText={onTitle}/>{needsDate&&<><Text style={styles.fieldLabel}>Fecha</Text><TextInput style={styles.input} placeholder="AAAA-MM-DD" value={date} onChangeText={onDate}/></>}{kind==='tasks'&&<><Text style={styles.fieldLabel}>Responsable</Text><ScrollView horizontal showsHorizontalScrollIndicator={false}><Pressable style={[styles.memberChip,!assignee&&styles.memberChipActive]} onPress={()=>onAssignee(undefined)}><Text>Sin asignar</Text></Pressable>{members.map(member=><Pressable key={member.userId} style={[styles.memberChip,assignee===member.userId&&styles.memberChipActive]} onPress={()=>onAssignee(member.userId)}><Text>{member.name}</Text></Pressable>)}</ScrollView></>}<View style={styles.modalActions}><Pressable style={styles.secondaryButton} onPress={onClose}><Text style={styles.secondaryButtonText}>Cancelar</Text></Pressable><Pressable style={[styles.button,(!title.trim()||isSaving)&&styles.disabledButton]} disabled={!title.trim()||isSaving} onPress={onSave}><Text style={styles.buttonText}>{isSaving?'Guardando…':'Crear'}</Text></Pressable></View></View></View></Modal>
+async function configureNotifications() {
+  if (Platform.OS === "web") return "web" as const;
+  if (Platform.OS === "android")
+    await Notifications.setNotificationChannelAsync("reminders", {
+      name: "Recordatorios",
+      importance: 4,
+      sound: "default",
+    });
+  let permission = await Notifications.getPermissionsAsync();
+  if (permission.status !== "granted")
+    permission = await Notifications.requestPermissionsAsync();
+  if (permission.status !== "granted")
+    throw new Error(
+      "Activa el permiso de notificaciones para recibir recordatorios.",
+    );
+  const projectId =
+    Constants.expoConfig?.extra?.eas?.projectId ??
+    Constants.easConfig?.projectId;
+  if (!projectId) {
+    await sessionStorage.set("notificationMode", "local");
+    return "local" as const;
+  }
+  try {
+    const expoPushToken = (
+      await Notifications.getExpoPushTokenAsync({ projectId })
+    ).data;
+    await request("/api/devices", {
+      method: "POST",
+      body: JSON.stringify({ expoPushToken, platform: Platform.OS }),
+    });
+    await sessionStorage.set("notificationMode", "remote");
+    return "remote" as const;
+  } catch {
+    await sessionStorage.set("notificationMode", "local");
+    return "local" as const;
+  }
 }
-const createLabels:Record<Kind,string>={tasks:'Crear tarea',events:'Crear evento',meals:'Planificar comida',products:'Añadir producto','shopping-lists':'Crear lista'};
-const createPlaceholders:Record<Kind,string>={tasks:'Ej. Limpiar el baño',events:'Ej. Cita médica',meals:'Ej. Lentejas',products:'Ej. Detergente','shopping-lists':'Ej. Compra semanal'};
+async function scheduleLocalReminder(
+  title: string,
+  scheduledAt: Date,
+  reminderId: string,
+) {
+  if (
+    Platform.OS === "web" ||
+    (await sessionStorage.get("notificationMode")) === "remote"
+  )
+    return;
+  const notificationId = await Notifications.scheduleNotificationAsync({
+    content: { title: "Home Manager", body: title, sound: "default" },
+    trigger: {
+      type: Notifications.SchedulableTriggerInputTypes.DATE,
+      date: scheduledAt,
+      channelId: Platform.OS === "android" ? "reminders" : undefined,
+    },
+  });
+  await sessionStorage.set(`localReminder:${reminderId}`, notificationId);
+}
+async function cancelLocalReminder(reminderId: string) {
+  if (Platform.OS === "web") return;
+  const notificationId = await sessionStorage.get(
+    `localReminder:${reminderId}`,
+  );
+  if (notificationId) {
+    await Notifications.cancelScheduledNotificationAsync(notificationId);
+    await sessionStorage.remove(`localReminder:${reminderId}`);
+  }
+}
 
-function HomeApp({onLogout}:{onLogout:()=>void}){const qc=useQueryClient();const homes=useQuery<Home[]>({queryKey:['homes'],queryFn:()=>request('/api/homes')});const [home,setHome]=useState<Home>();const [homeName,setHomeName]=useState('');const [tab,setTab]=useState<Kind>('tasks');const [title,setTitle]=useState('');const [assignee,setAssignee]=useState<string>();const [createOpen,setCreateOpen]=useState(false);const [showIssues,setShowIssues]=useState(false);const [scheduledDate,setScheduledDate]=useState(toDateKey(new Date()));useEffect(()=>{if(!home&&homes.data?.length)setHome(homes.data[0])},[homes.data]);const createHome=useMutation({mutationFn:()=>request('/api/homes',{method:'POST',body:JSON.stringify({name:homeName,timeZone:'Europe/Madrid'})}),onSuccess:()=>{setHomeName('');qc.invalidateQueries({queryKey:['homes']})}});const items=useQuery<any[]>({queryKey:[tab,home?.id],enabled:!!home,queryFn:()=>request(`/api/homes/${home!.id}/${tab}`)});const members=useQuery<Member[]>({queryKey:['members',home?.id],enabled:!!home,queryFn:()=>request(`/api/homes/${home!.id}/members`)});const agendaTasks=useQuery<CalendarItem[]>({queryKey:['agenda-tasks',home?.id],enabled:!!home&&tab==='events',queryFn:()=>request(`/api/homes/${home!.id}/tasks`)});const add=useMutation({mutationFn:()=>{const scheduled=new Date(`${scheduledDate}T12:00:00`);const bodies:Record<Kind,object>={tasks:{title,priority:'Normal',dueAt:scheduled.toISOString(),assignedUserId:assignee,checklist:[]},events:{title,startsAt:scheduled.toISOString()},meals:{title,mealType:'Cena',plannedFor:scheduledDate},products:{name:title,quantity:1,unit:'unidad',minimumQuantity:1},'shopping-lists':{name:title}};return request(`/api/homes/${home!.id}/${tab}`,{method:'POST',body:JSON.stringify(bodies[tab])})},onSuccess:()=>{setTitle('');setAssignee(undefined);setCreateOpen(false);qc.invalidateQueries({queryKey:[tab,home?.id]});if(tab==='tasks')qc.invalidateQueries({queryKey:['agenda-tasks',home?.id]})},onError:error=>Alert.alert('No se pudo crear',error.message)});
-if(homes.isLoading)return <ActivityIndicator style={{flex:1}}/>;if(!homes.data?.length)return <SafeAreaView style={styles.center}><Text style={styles.brand}>Crea tu hogar</Text><TextInput style={styles.input} placeholder="Ej. Casa del Olivo" value={homeName} onChangeText={setHomeName}/><Button label="Crear hogar" onPress={()=>createHome.mutate()}/></SafeAreaView>;if(!home)return <ActivityIndicator style={{flex:1}}/>;if(showIssues)return <SafeAreaView style={styles.page}><IssuesPanel homeId={home.id} members={members.data??[]} onClose={()=>setShowIssues(false)}/></SafeAreaView>;
-return <SafeAreaView style={styles.page}><View style={styles.header}><View><Text style={styles.eyebrow}>MI HOGAR</Text><Text style={styles.brand}>{home?.name}</Text></View><View style={styles.headerActions}><Pressable onPress={()=>setShowIssues(true)}><Text style={styles.link}>Incidencias</Text></Pressable><Pressable onPress={async()=>{await sessionStorage.remove('accessToken');onLogout()}}><Text style={styles.link}>Salir</Text></Pressable></View></View><ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.tabs}>{(['tasks','events','meals','products','shopping-lists'] as Kind[]).map(x=><Pressable key={x} style={[styles.tab,tab===x&&styles.activeTab]} onPress={()=>setTab(x)}><Text>{labels[x]}</Text></Pressable>)}</ScrollView><Pressable style={styles.createButton} onPress={()=>setCreateOpen(true)}><Text style={styles.createButtonPlus}>＋</Text><Text style={styles.createButtonText}>{createLabels[tab]}</Text></Pressable>{tab==='events'?<AgendaCalendar events={items.data??[]} tasks={agendaTasks.data??[]} isLoading={items.isLoading||agendaTasks.isLoading}/>:tab==='tasks'?<TaskBoard tasks={items.data??[]} members={members.data??[]} homeId={home.id} isLoading={items.isLoading||members.isLoading}/>:tab==='products'?<InventoryBoard products={items.data??[]} homeId={home.id} isLoading={items.isLoading}/>:tab==='shopping-lists'?<ShoppingBoard lists={items.data??[]} homeId={home.id} isLoading={items.isLoading}/>:<ScrollView contentContainerStyle={{gap:12,paddingBottom:40}}>{items.isLoading?<ActivityIndicator/>:items.data?.length?items.data.map(x=><View key={x.id} style={styles.card}><Text style={styles.cardTitle}>{x.title??x.name}</Text><Text style={styles.muted}>{x.status??x.mealType??x.location??'Compartido con el hogar'}</Text></View>):<View style={styles.empty}><Text style={styles.cardTitle}>Todo despejado</Text><Text style={styles.muted}>Añade el primer elemento para este hogar.</Text></View>}</ScrollView>}<CreateResourceModal visible={createOpen} kind={tab} title={title} date={scheduledDate} assignee={assignee} members={members.data??[]} isSaving={add.isPending} onTitle={setTitle} onDate={setScheduledDate} onAssignee={setAssignee} onClose={()=>setCreateOpen(false)} onSave={()=>add.mutate()}/></SafeAreaView>}
-const labels:Record<Kind,string>={tasks:'Tareas',events:'Agenda',meals:'Menú',products:'Inventario','shopping-lists':'Compras'};
-function Button({label,onPress}:{label:string;onPress:()=>void}){return <Pressable style={styles.button} onPress={onPress}><Text style={styles.buttonText}>{label}</Text></Pressable>}
-function Root(){const [ready,setReady]=useState(false),[logged,setLogged]=useState(false);useEffect(()=>{sessionStorage.get('accessToken').then(x=>{setLogged(!!x);setReady(true)})},[]);if(!ready)return <ActivityIndicator style={{flex:1}}/>;return logged?<HomeApp onLogout={()=>setLogged(false)}/>:<Login onDone={()=>setLogged(true)}/>}
-export default function App(){return <QueryClientProvider client={client}><StatusBar style="dark"/><Root/></QueryClientProvider>}
-const styles=StyleSheet.create({page:{flex:1,backgroundColor:'#F7F5EF',padding:20},center:{flex:1,backgroundColor:'#F7F5EF',padding:28,justifyContent:'center',gap:14},header:{flexDirection:'row',justifyContent:'space-between',alignItems:'center',marginBottom:16},brand:{fontSize:30,fontWeight:'800',color:'#18392B'},subtitle:{fontSize:17,color:'#65756D',marginBottom:14},eyebrow:{fontSize:11,letterSpacing:2,color:'#7B8F83'},input:{backgroundColor:'#FFF',borderWidth:1,borderColor:'#E3E2DA',borderRadius:14,padding:14,fontSize:16},button:{backgroundColor:'#2E6B4E',borderRadius:14,paddingHorizontal:18,paddingVertical:14,alignItems:'center'},buttonText:{color:'#FFF',fontWeight:'700',fontSize:16},link:{color:'#2E6B4E',fontWeight:'700',padding:10},tabs:{flexGrow:0,marginBottom:16},tab:{paddingHorizontal:16,paddingVertical:10,borderRadius:20,backgroundColor:'#ECEAE2',marginRight:8},activeTab:{backgroundColor:'#CBE5D5'},composer:{flexDirection:'row',gap:10,marginBottom:12},card:{backgroundColor:'#FFF',padding:18,borderRadius:18,borderWidth:1,borderColor:'#ECEAE3'},cardTitle:{fontSize:17,fontWeight:'700',color:'#20352B'},muted:{color:'#748078',marginTop:5},empty:{alignItems:'center',padding:40},calendarScroll:{paddingBottom:40},monthHeader:{flexDirection:'row',alignItems:'center',justifyContent:'space-between',marginBottom:14},monthButton:{width:42,height:42,borderRadius:21,backgroundColor:'#FFF',alignItems:'center',justifyContent:'center'},monthButtonText:{fontSize:28,color:'#2E6B4E',lineHeight:30},monthTitle:{fontSize:19,fontWeight:'800',color:'#20352B',textTransform:'capitalize'},weekRow:{flexDirection:'row',marginBottom:4},weekDay:{width:'14.285%',textAlign:'center',fontSize:12,fontWeight:'700',color:'#718078'},calendarGrid:{flexDirection:'row',flexWrap:'wrap',backgroundColor:'#FFF',borderRadius:18,padding:6,borderWidth:1,borderColor:'#ECEAE3'},dayCell:{width:'14.285%',minHeight:58,alignItems:'center',paddingTop:7,borderRadius:12},selectedDay:{backgroundColor:'#E0F0E6'},dayNumber:{fontSize:14,fontWeight:'600',color:'#2D4137'},outsideDay:{color:'#BBC2BD'},today:{color:'#2E6B4E',fontWeight:'900'},dots:{flexDirection:'row',gap:3,marginTop:7},dot:{width:6,height:6,borderRadius:3,backgroundColor:'#E4A85B'},taskDot:{backgroundColor:'#4C8B6B'},selectedTitle:{fontSize:18,fontWeight:'800',color:'#20352B',marginTop:22,marginBottom:10,textTransform:'capitalize'},agendaEntry:{flexDirection:'row',alignItems:'center',gap:12,backgroundColor:'#FFF',borderRadius:16,padding:15,marginBottom:10,borderWidth:1,borderColor:'#ECEAE3'},entryMarker:{width:5,height:38,borderRadius:4,backgroundColor:'#E4A85B'},taskMarker:{backgroundColor:'#4C8B6B'},assignees:{flexGrow:0,marginBottom:14},memberChip:{paddingHorizontal:13,paddingVertical:8,borderRadius:18,backgroundColor:'#ECEAE2',marginRight:7},memberChipActive:{backgroundColor:'#CBE5D5'},taskHeader:{flexDirection:'row',alignItems:'center',gap:12},checkButton:{width:30,height:30,borderRadius:15,borderWidth:2,borderColor:'#8AA397',alignItems:'center',justifyContent:'center'},checkButtonDone:{backgroundColor:'#2E6B4E',borderColor:'#2E6B4E'},checkText:{color:'#FFF',fontWeight:'900'},completedCard:{opacity:.7},completedText:{textDecorationLine:'line-through',color:'#89938E'},checklistRow:{flexDirection:'row',alignItems:'center',gap:9,marginTop:12,marginLeft:42},smallCheck:{width:20,height:20,borderRadius:6,borderWidth:1,borderColor:'#91A098',alignItems:'center',justifyContent:'center'},smallCheckDone:{backgroundColor:'#79A98D',borderColor:'#79A98D'},smallCheckText:{fontSize:12,color:'#FFF',fontWeight:'800'},checklistText:{color:'#405148'},statusRow:{flexDirection:'row',flexWrap:'wrap',gap:7,marginTop:15},statusChip:{paddingHorizontal:10,paddingVertical:7,borderRadius:14,backgroundColor:'#F0EFEA'},statusChipActive:{backgroundColor:'#D6EBDD'},statusText:{fontSize:12,fontWeight:'600',color:'#405148'},addStepButton:{alignSelf:'flex-start',marginTop:12,marginLeft:42,paddingHorizontal:11,paddingVertical:8,borderRadius:10,backgroundColor:'#E4EFE8'},addStepButtonText:{fontSize:13,fontWeight:'700',color:'#2E6B4E'},createButton:{flexDirection:'row',alignItems:'center',justifyContent:'center',gap:8,backgroundColor:'#2E6B4E',borderRadius:15,padding:13,marginBottom:16},createButtonPlus:{fontSize:20,color:'#FFF',fontWeight:'800'},createButtonText:{color:'#FFF',fontWeight:'800',fontSize:15},modalBackdrop:{flex:1,backgroundColor:'rgba(17,35,27,.45)',alignItems:'center',justifyContent:'center',padding:20},modalCard:{width:'100%',maxWidth:520,backgroundColor:'#F7F5EF',borderRadius:24,padding:22,gap:10},modalHeader:{flexDirection:'row',alignItems:'center',justifyContent:'space-between',marginBottom:8},modalTitle:{fontSize:24,fontWeight:'800',color:'#18392B'},closeButton:{width:38,height:38,borderRadius:19,backgroundColor:'#E9E7DF',alignItems:'center',justifyContent:'center'},closeButtonText:{fontSize:26,color:'#526159',lineHeight:28},fieldLabel:{fontSize:13,fontWeight:'700',color:'#526159',marginTop:6},modalActions:{flexDirection:'row',justifyContent:'flex-end',gap:10,marginTop:16},secondaryButton:{borderRadius:14,paddingHorizontal:18,paddingVertical:14,backgroundColor:'#E9E7DF'},secondaryButtonText:{color:'#405148',fontWeight:'700'},disabledButton:{opacity:.5},inventoryHeader:{flexDirection:'row',justifyContent:'space-between',alignItems:'center',gap:12},stockBadge:{minWidth:68,alignItems:'center',backgroundColor:'#E3F0E8',padding:9,borderRadius:14},lowStockBadge:{backgroundColor:'#F8DFC7'},stockNumber:{fontSize:19,fontWeight:'900',color:'#20352B'},stockUnit:{fontSize:11,color:'#69776F'},stockActions:{flexDirection:'row',gap:8,marginTop:15},stockAction:{flex:1,alignItems:'center',padding:10,borderRadius:11,backgroundColor:'#EEF1EC'},stockActionText:{fontWeight:'700',color:'#365346'},smallPrimaryButton:{paddingHorizontal:11,paddingVertical:8,borderRadius:11,backgroundColor:'#E1EFE6'},smallPrimaryText:{fontWeight:'700',color:'#2E6B4E'},shoppingRow:{flexDirection:'row',alignItems:'center',gap:10,paddingVertical:11,borderBottomWidth:1,borderBottomColor:'#EFEEE8'},shoppingName:{flex:1,color:'#34483E',fontSize:15},receiveButton:{marginTop:14,padding:12,borderRadius:12,backgroundColor:'#2E6B4E',alignItems:'center'},receiveButtonText:{color:'#FFF',fontWeight:'800'},headerActions:{flexDirection:'row',alignItems:'center'},secondaryHeader:{flexDirection:'row',alignItems:'center',gap:14,marginBottom:18},backButton:{paddingHorizontal:12,paddingVertical:10,borderRadius:12,backgroundColor:'#E9E7DF'},backButtonText:{fontWeight:'700',color:'#365346'},issueBadge:{paddingHorizontal:9,paddingVertical:6,borderRadius:12,backgroundColor:'#F8DFC7'},resolvedBadge:{backgroundColor:'#D9ECDF'},issueBadgeText:{fontSize:11,fontWeight:'800',color:'#405148'},issueDescription:{color:'#53655C',marginTop:12,lineHeight:20}});
+function messageFrom(error: unknown) {
+  return error instanceof Error
+    ? error.message
+    : "Ha ocurrido un error inesperado.";
+}
+
+type RealtimeStatus = "connecting" | "connected" | "reconnecting" | "offline";
+type HomeChangedMessage = {
+  homeId: string;
+  resource: string;
+  changedAt: string;
+};
+
+function useHomeRealtime(homeId: string | undefined, queryClient: QueryClient) {
+  const [status, setStatus] = useState<RealtimeStatus>("offline");
+
+  useEffect(() => {
+    if (!homeId) return;
+
+    let disposed = false;
+    const connection = new HubConnectionBuilder()
+      .withUrl(`${API}/hubs/home`, {
+        accessTokenFactory: async () =>
+          (await getAccessToken()) ?? "",
+      })
+      .withAutomaticReconnect([0, 2000, 10000, 30000])
+      .configureLogging(__DEV__ ? LogLevel.Information : LogLevel.Warning)
+      .build();
+
+    const refreshResource = ({
+      homeId: changedHomeId,
+      resource,
+    }: HomeChangedMessage) => {
+      if (changedHomeId.toLowerCase() !== homeId.toLowerCase()) return;
+
+      queryClient.invalidateQueries({ queryKey: [resource, homeId] });
+      if (resource === "tasks") {
+        queryClient.invalidateQueries({ queryKey: ["agenda-tasks", homeId] });
+        queryClient.invalidateQueries({ queryKey: ["reminders", homeId] });
+      }
+      if (resource === "products")
+        queryClient.invalidateQueries({ queryKey: ["alerts", homeId] });
+    };
+
+    connection.on("HomeChanged", refreshResource);
+    connection.onreconnecting(() => setStatus("reconnecting"));
+    connection.onreconnected(async () => {
+      try {
+        await connection.invoke("JoinHome", homeId);
+        setStatus("connected");
+      } catch {
+        setStatus("offline");
+      }
+    });
+    connection.onclose(() => setStatus("offline"));
+
+    const start = async () => {
+      setStatus("connecting");
+      try {
+        await connection.start();
+        if (disposed) return;
+        await connection.invoke("JoinHome", homeId);
+        if (!disposed) setStatus("connected");
+      } catch (error) {
+        if (!disposed) {
+          setStatus("offline");
+          if (__DEV__) console.warn("SignalR no pudo conectarse", error);
+        }
+      }
+    };
+    void start();
+
+    return () => {
+      disposed = true;
+      connection.off("HomeChanged", refreshResource);
+      if (connection.state !== HubConnectionState.Disconnected)
+        void connection.stop();
+    };
+  }, [homeId, queryClient]);
+
+  return status;
+}
+
+function Login({ onDone }: { onDone: () => void }) {
+  const [register, setRegister] = useState(false),
+    [name, setName] = useState(""),
+    [email, setEmail] = useState(""),
+    [password, setPassword] = useState("");
+  const [resetOpen, setResetOpen] = useState(false);
+  const [resetToken, setResetToken] = useState("");
+  const [resetPassword, setResetPassword] = useState("");
+  const [repeatResetPassword, setRepeatResetPassword] = useState("");
+  useEffect(() => {
+    let active = true;
+    const openReset = (url: string | null) => {
+      if (!active) return;
+      const token = getPasswordResetToken(url);
+      if (token) {
+        setResetToken(token);
+        setResetOpen(true);
+      }
+    };
+    void Linking.getInitialURL().then(openReset);
+    const subscription = Linking.addEventListener("url", ({ url }) =>
+      openReset(url),
+    );
+    return () => {
+      active = false;
+      subscription.remove();
+    };
+  }, []);
+  const mutation = useMutation({
+    mutationFn: async () => {
+      if (register)
+        await request("/api/auth/register", {
+          method: "POST",
+          body: JSON.stringify({ name, email, password }),
+        });
+      const result = await request("/api/auth/login", {
+        method: "POST",
+        body: JSON.stringify({ email, password }),
+      });
+      await storeAuthSession(result);
+    },
+    onSuccess: onDone,
+    onError: (e) => Alert.alert("No se pudo acceder", e.message),
+  });
+  const resetRequest = useMutation({
+    mutationFn: () =>
+      request("/api/auth/password-reset/request", {
+        method: "POST",
+        body: JSON.stringify({ email }),
+      }),
+    onSuccess: (result: { message: string; developmentToken?: string }) => {
+      if (result.developmentToken) setResetToken(result.developmentToken);
+      Alert.alert("Solicitud recibida", result.message);
+    },
+    onError: (error) =>
+      Alert.alert("No se pudo solicitar la recuperación", messageFrom(error)),
+  });
+  const resetConfirm = useMutation({
+    mutationFn: () =>
+      request("/api/auth/password-reset/confirm", {
+        method: "POST",
+        body: JSON.stringify({ token: resetToken, newPassword: resetPassword }),
+      }),
+    onSuccess: () => {
+      setResetOpen(false);
+      setResetToken("");
+      setResetPassword("");
+      setRepeatResetPassword("");
+      Alert.alert(
+        "Contraseña actualizada",
+        "Ya puedes iniciar sesión con tu nueva contraseña.",
+      );
+    },
+    onError: (error) =>
+      Alert.alert("No se pudo restablecer la contraseña", messageFrom(error)),
+  });
+  const canConfirmReset =
+    resetToken.trim().length > 0 &&
+    resetPassword.length >= 10 &&
+    resetPassword === repeatResetPassword;
+  return (
+    <SafeAreaView style={styles.center}>
+      <Text style={styles.brand} accessibilityRole="header">
+        Home Manager
+      </Text>
+      <Text style={styles.subtitle}>Tu hogar, en calma y en común.</Text>
+      {register && (
+        <TextInput
+          style={styles.input}
+          accessibilityLabel="Nombre"
+          placeholder="Nombre"
+          value={name}
+          onChangeText={setName}
+        />
+      )}
+      <TextInput
+        style={styles.input}
+        accessibilityLabel="Correo electrónico"
+        placeholder="Correo"
+        autoCapitalize="none"
+        value={email}
+        onChangeText={setEmail}
+      />
+      <TextInput
+        style={styles.input}
+        accessibilityLabel="Contraseña"
+        placeholder="Contraseña"
+        secureTextEntry
+        value={password}
+        onChangeText={setPassword}
+      />
+      <Button
+        label={
+          mutation.isPending
+            ? "Un momento…"
+            : register
+              ? "Crear cuenta"
+              : "Entrar"
+        }
+        onPress={() => mutation.mutate()}
+      />
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={register ? "Ya tengo cuenta" : "Crear una cuenta"}
+        onPress={() => setRegister(!register)}
+      >
+        <Text style={styles.link}>
+          {register ? "Ya tengo cuenta" : "Crear una cuenta"}
+        </Text>
+      </Pressable>
+      {!register && (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Recuperar contraseña"
+          onPress={() => setResetOpen(true)}
+        >
+          <Text style={styles.link}>He olvidado mi contraseña</Text>
+        </Pressable>
+      )}
+      <Modal
+        visible={resetOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setResetOpen(false)}
+      >
+        <View style={styles.modalBackdrop}>
+          <ScrollView contentContainerStyle={styles.modalScrollContent}>
+            <View style={styles.modalCard}>
+              <View style={styles.modalHeader}>
+                <Text style={styles.modalTitle} accessibilityRole="header">
+                  Recuperar contraseña
+                </Text>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Cerrar recuperación de contraseña"
+                  style={styles.closeButton}
+                  onPress={() => setResetOpen(false)}
+                >
+                  <Text style={styles.closeButtonText}>×</Text>
+                </Pressable>
+              </View>
+              <Text style={styles.muted}>
+                Solicita el enlace con el correo de tu cuenta. La respuesta no
+                revelará si el correo está registrado.
+              </Text>
+              <TextInput
+                style={styles.input}
+                accessibilityLabel="Correo para recuperar contraseña"
+                placeholder="Correo"
+                keyboardType="email-address"
+                autoCapitalize="none"
+                value={email}
+                onChangeText={setEmail}
+              />
+              <AccessibleButton
+                label="Solicitar enlace"
+                busy={resetRequest.isPending}
+                disabled={!email.trim()}
+                style={styles.secondaryButton}
+                textStyle={styles.secondaryButtonText}
+                onPress={() => resetRequest.mutate()}
+              />
+              <Text style={styles.fieldLabel}>Token recibido</Text>
+              <TextInput
+                style={styles.input}
+                accessibilityLabel="Token de recuperación"
+                placeholder="Se completa al abrir el enlace"
+                autoCapitalize="none"
+                value={resetToken}
+                onChangeText={setResetToken}
+              />
+              <TextInput
+                style={styles.input}
+                accessibilityLabel="Nueva contraseña recuperada"
+                placeholder="Nueva contraseña"
+                secureTextEntry
+                value={resetPassword}
+                onChangeText={setResetPassword}
+              />
+              <TextInput
+                style={styles.input}
+                accessibilityLabel="Repetir contraseña recuperada"
+                placeholder="Repite la contraseña"
+                secureTextEntry
+                value={repeatResetPassword}
+                onChangeText={setRepeatResetPassword}
+              />
+              <AccessibleButton
+                label="Guardar nueva contraseña"
+                busy={resetConfirm.isPending}
+                disabled={!canConfirmReset}
+                style={styles.button}
+                textStyle={styles.buttonText}
+                onPress={() => resetConfirm.mutate()}
+              />
+            </View>
+          </ScrollView>
+        </View>
+      </Modal>
+    </SafeAreaView>
+  );
+}
+
+type CalendarItem = {
+  id: string;
+  title: string;
+  startsAt?: string;
+  dueAt?: string;
+  status?: string;
+};
+type Member = {
+  userId: string;
+  name: string;
+  email: string;
+  role: string;
+  isCurrentUser: boolean;
+};
+type HomeInvitation = {
+  id: string;
+  email: string;
+  token: string;
+  expiresAt: string;
+  inviteUrl: string;
+};
+type ChecklistItem = {
+  id: string;
+  title: string;
+  isCompleted: boolean;
+  position: number;
+};
+type TaskItem = CalendarItem & {
+  description?: string;
+  priority: string;
+  assignedUserId?: string;
+  checklist: ChecklistItem[];
+};
+function AgendaCalendar({
+  events,
+  tasks,
+  isLoading,
+}: {
+  events: CalendarItem[];
+  tasks: CalendarItem[];
+  isLoading: boolean;
+}) {
+  const today = new Date();
+  const [month, setMonth] = useState(
+    new Date(today.getFullYear(), today.getMonth(), 1),
+  );
+  const [selected, setSelected] = useState(toDateKey(today));
+  const first = new Date(month.getFullYear(), month.getMonth(), 1);
+  const offset = (first.getDay() + 6) % 7;
+  const cells = Array.from(
+    { length: 42 },
+    (_, index) =>
+      new Date(month.getFullYear(), month.getMonth(), index - offset + 1),
+  );
+  const entries = [
+    ...events.map((x) => ({ ...x, kind: "Evento", date: x.startsAt })),
+    ...tasks.map((x) => ({ ...x, kind: "Tarea", date: x.dueAt })),
+  ].filter((x) => x.date);
+  const selectedEntries = entries.filter(
+    (x) => toDateKey(new Date(x.date!)) === selected,
+  );
+  const moveMonth = (amount: number) =>
+    setMonth(
+      (current) =>
+        new Date(current.getFullYear(), current.getMonth() + amount, 1),
+    );
+  if (isLoading) return <ActivityIndicator />;
+  return (
+    <ScrollView contentContainerStyle={styles.calendarScroll}>
+      <View style={styles.monthHeader}>
+        <Pressable onPress={() => moveMonth(-1)} style={styles.monthButton}>
+          <Text style={styles.monthButtonText}>‹</Text>
+        </Pressable>
+        <Text style={styles.monthTitle}>
+          {month.toLocaleDateString("es-ES", {
+            month: "long",
+            year: "numeric",
+          })}
+        </Text>
+        <Pressable onPress={() => moveMonth(1)} style={styles.monthButton}>
+          <Text style={styles.monthButtonText}>›</Text>
+        </Pressable>
+      </View>
+      <View style={styles.weekRow}>
+        {["L", "M", "X", "J", "V", "S", "D"].map((day) => (
+          <Text key={day} style={styles.weekDay}>
+            {day}
+          </Text>
+        ))}
+      </View>
+      <View style={styles.calendarGrid}>
+        {cells.map((date) => {
+          const key = toDateKey(date);
+          const dayEntries = entries.filter(
+            (x) => toDateKey(new Date(x.date!)) === key,
+          );
+          const inMonth = date.getMonth() === month.getMonth();
+          return (
+            <Pressable
+              key={key}
+              style={[styles.dayCell, key === selected && styles.selectedDay]}
+              onPress={() => setSelected(key)}
+            >
+              <Text
+                style={[
+                  styles.dayNumber,
+                  !inMonth && styles.outsideDay,
+                  key === toDateKey(today) && styles.today,
+                ]}
+              >
+                {date.getDate()}
+              </Text>
+              <View style={styles.dots}>
+                {dayEntries.slice(0, 3).map((entry) => (
+                  <View
+                    key={`${entry.kind}-${entry.id}`}
+                    style={[
+                      styles.dot,
+                      entry.kind === "Tarea" && styles.taskDot,
+                    ]}
+                  />
+                ))}
+              </View>
+            </Pressable>
+          );
+        })}
+      </View>
+      <Text style={styles.selectedTitle}>
+        {new Date(`${selected}T12:00:00`).toLocaleDateString("es-ES", {
+          weekday: "long",
+          day: "numeric",
+          month: "long",
+        })}
+      </Text>
+      {selectedEntries.length ? (
+        selectedEntries.map((entry) => (
+          <View key={`${entry.kind}-${entry.id}`} style={styles.agendaEntry}>
+            <View
+              style={[
+                styles.entryMarker,
+                entry.kind === "Tarea" && styles.taskMarker,
+              ]}
+            />
+            <View>
+              <Text style={styles.cardTitle}>{entry.title}</Text>
+              <Text style={styles.muted}>
+                {entry.kind}
+                {entry.status ? ` · ${entry.status}` : ""}
+              </Text>
+            </View>
+          </View>
+        ))
+      ) : (
+        <View style={styles.empty}>
+          <Text style={styles.muted}>
+            No hay eventos ni tareas para este día.
+          </Text>
+        </View>
+      )}
+    </ScrollView>
+  );
+}
+function toDateKey(date: Date) {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
+function TaskBoard({
+  tasks,
+  members,
+  homeId,
+  isLoading,
+}: {
+  tasks: TaskItem[];
+  members: Member[];
+  homeId: string;
+  isLoading: boolean;
+}) {
+  const qc = useQueryClient();
+  const [checklistDrafts, setChecklistDrafts] = useState<
+    Record<string, string>
+  >({});
+  const [checklistTask, setChecklistTask] = useState<string>();
+  const refresh = () => {
+    qc.invalidateQueries({ queryKey: ["tasks", homeId] });
+    qc.invalidateQueries({ queryKey: ["agenda-tasks", homeId] });
+  };
+  const updateTask = useMutation({
+    mutationFn: async ({
+      taskId,
+      status,
+    }: {
+      taskId: string;
+      status: string;
+    }) => {
+      const pending =
+        status === "Completed"
+          ? ((await request(
+              `/api/homes/${homeId}/reminders`,
+            )) as ReminderItem[])
+          : [];
+      const result = await queueableRequest(
+        homeId,
+        `/api/homes/${homeId}/tasks/${taskId}`,
+        { method: "PATCH", body: JSON.stringify({ status }) },
+      );
+      await Promise.all(
+        pending
+          .filter(
+            (reminder) =>
+              reminder.targetType === "Task" &&
+              reminder.targetId === taskId &&
+              !reminder.sentAt,
+          )
+          .map((reminder) => cancelLocalReminder(reminder.id)),
+      );
+      return result;
+    },
+    onSuccess: refresh,
+  });
+  const toggleItem = useMutation({
+    mutationFn: ({
+      taskId,
+      itemId,
+      isCompleted,
+    }: {
+      taskId: string;
+      itemId: string;
+      isCompleted: boolean;
+    }) =>
+      queueableRequest(
+        homeId,
+        `/api/homes/${homeId}/tasks/${taskId}/checklist/${itemId}`,
+        { method: "PATCH", body: JSON.stringify({ isCompleted }) },
+      ),
+    onSuccess: refresh,
+  });
+  const addItem = useMutation({
+    mutationFn: ({ taskId, title }: { taskId: string; title: string }) =>
+      request(`/api/homes/${homeId}/tasks/${taskId}/checklist`, {
+        method: "POST",
+        body: JSON.stringify({ title }),
+      }),
+    onSuccess: (_, variables) => {
+      setChecklistDrafts((current) => ({ ...current, [variables.taskId]: "" }));
+      setChecklistTask(undefined);
+      refresh();
+    },
+  });
+  if (isLoading) return <ActivityIndicator />;
+  if (!tasks.length)
+    return (
+      <View style={styles.empty}>
+        <Text style={styles.cardTitle}>Todo al día</Text>
+        <Text style={styles.muted}>
+          Añade una tarea y asígnala a alguien del hogar.
+        </Text>
+      </View>
+    );
+  const activeDraft = checklistTask
+    ? (checklistDrafts[checklistTask] ?? "")
+    : "";
+  return (
+    <>
+      <ScrollView contentContainerStyle={{ gap: 12, paddingBottom: 40 }}>
+        {tasks.map((task) => {
+          const completed = task.status === "Completed";
+          const member = members.find((x) => x.userId === task.assignedUserId);
+          return (
+            <View
+              key={task.id}
+              style={[styles.card, completed && styles.completedCard]}
+            >
+              <View style={styles.taskHeader}>
+                <Pressable
+                  accessibilityRole="checkbox"
+                  accessibilityLabel={`Completar tarea ${task.title}`}
+                  accessibilityState={{ checked: completed }}
+                  style={[
+                    styles.checkButton,
+                    completed && styles.checkButtonDone,
+                  ]}
+                  onPress={() =>
+                    updateTask.mutate({
+                      taskId: task.id,
+                      status: completed ? "Pending" : "Completed",
+                    })
+                  }
+                >
+                  <Text style={styles.checkText}>{completed ? "✓" : ""}</Text>
+                </Pressable>
+                <View style={{ flex: 1 }}>
+                  <Text
+                    style={[
+                      styles.cardTitle,
+                      completed && styles.completedText,
+                    ]}
+                  >
+                    {task.title}
+                  </Text>
+                  <Text style={styles.muted}>
+                    {member?.name ?? "Sin asignar"} ·{" "}
+                    {task.dueAt
+                      ? new Date(task.dueAt).toLocaleDateString("es-ES")
+                      : "Sin fecha"}{" "}
+                    · {priorityLabels[task.priority] ?? task.priority}
+                  </Text>
+                </View>
+              </View>
+              {task.checklist
+                ?.sort((a, b) => a.position - b.position)
+                .map((item) => (
+                  <Pressable
+                    key={item.id}
+                    accessibilityRole="checkbox"
+                    accessibilityLabel={item.title}
+                    accessibilityState={{ checked: item.isCompleted }}
+                    style={styles.checklistRow}
+                    onPress={() =>
+                      toggleItem.mutate({
+                        taskId: task.id,
+                        itemId: item.id,
+                        isCompleted: !item.isCompleted,
+                      })
+                    }
+                  >
+                    <View
+                      style={[
+                        styles.smallCheck,
+                        item.isCompleted && styles.smallCheckDone,
+                      ]}
+                    >
+                      <Text style={styles.smallCheckText}>
+                        {item.isCompleted ? "✓" : ""}
+                      </Text>
+                    </View>
+                    <Text
+                      style={[
+                        styles.checklistText,
+                        item.isCompleted && styles.completedText,
+                      ]}
+                    >
+                      {item.title}
+                    </Text>
+                  </Pressable>
+                ))}
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={`Añadir paso a ${task.title}`}
+                style={styles.addStepButton}
+                onPress={() => setChecklistTask(task.id)}
+              >
+                <Text style={styles.addStepButtonText}>＋ Añadir paso</Text>
+              </Pressable>
+              <View style={styles.statusRow}>
+                {(["Pending", "InProgress", "Postponed"] as const).map(
+                  (status) => (
+                    <Pressable
+                      key={status}
+                      accessibilityRole="radio"
+                      accessibilityLabel={statusLabels[status]}
+                      accessibilityState={{ selected: task.status === status }}
+                      style={[
+                        styles.statusChip,
+                        task.status === status && styles.statusChipActive,
+                      ]}
+                      onPress={() =>
+                        updateTask.mutate({ taskId: task.id, status })
+                      }
+                    >
+                      <Text style={styles.statusText}>
+                        {statusLabels[status]}
+                      </Text>
+                    </Pressable>
+                  ),
+                )}
+              </View>
+            </View>
+          );
+        })}
+      </ScrollView>
+      <Modal
+        visible={!!checklistTask}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setChecklistTask(undefined)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalCard}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>Añadir paso</Text>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Cerrar modal"
+                style={styles.closeButton}
+                onPress={() => setChecklistTask(undefined)}
+              >
+                <Text style={styles.closeButtonText}>×</Text>
+              </Pressable>
+            </View>
+            <Text style={styles.fieldLabel}>Descripción del paso</Text>
+            <TextInput
+              autoFocus
+              style={styles.input}
+              placeholder="Ej. Limpiar el lavabo"
+              value={activeDraft}
+              onChangeText={(value) =>
+                checklistTask &&
+                setChecklistDrafts((current) => ({
+                  ...current,
+                  [checklistTask]: value,
+                }))
+              }
+            />
+            <View style={styles.modalActions}>
+              <Pressable
+                style={styles.secondaryButton}
+                onPress={() => setChecklistTask(undefined)}
+              >
+                <Text style={styles.secondaryButtonText}>Cancelar</Text>
+              </Pressable>
+              <Pressable
+                style={[
+                  styles.button,
+                  (!activeDraft.trim() || addItem.isPending) &&
+                    styles.disabledButton,
+                ]}
+                disabled={!activeDraft.trim() || addItem.isPending}
+                onPress={() =>
+                  checklistTask &&
+                  addItem.mutate({ taskId: checklistTask, title: activeDraft })
+                }
+              >
+                <Text style={styles.buttonText}>Añadir</Text>
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      </Modal>
+    </>
+  );
+}
+const statusLabels: Record<string, string> = {
+  Pending: "Pendiente",
+  InProgress: "En proceso",
+  Completed: "Completada",
+  Postponed: "Aplazada",
+};
+const priorityLabels: Record<string, string> = {
+  Low: "Baja",
+  Normal: "Normal",
+  High: "Alta",
+  Urgent: "Urgente",
+};
+
+type ProductItem = {
+  id: string;
+  name: string;
+  quantity: number;
+  unit: string;
+  minimumQuantity: number;
+  location?: string;
+  barcode?: string;
+};
+function BarcodeScannerModal({
+  visible,
+  products,
+  homeId,
+  onClose,
+}: {
+  visible: boolean;
+  products: ProductItem[];
+  homeId: string;
+  onClose: () => void;
+}) {
+  const qc = useQueryClient();
+  const [permission, requestPermission] = useCameraPermissions();
+  const [locked, setLocked] = useState(false);
+  const [code, setCode] = useState("");
+  const [manualCode, setManualCode] = useState("");
+  const [found, setFound] = useState<ProductItem>();
+  const [missing, setMissing] = useState(false);
+  const [name, setName] = useState("");
+  const [unit, setUnit] = useState("unidad");
+  const [quantity, setQuantity] = useState("1");
+  const [minimum, setMinimum] = useState("1");
+  const [location, setLocation] = useState("");
+  const [linkProductId, setLinkProductId] = useState<string>();
+  const refresh = () => {
+    qc.invalidateQueries({ queryKey: ["products", homeId] });
+    qc.invalidateQueries({ queryKey: ["alerts", homeId] });
+  };
+  const reset = () => {
+    setLocked(false);
+    setCode("");
+    setManualCode("");
+    setFound(undefined);
+    setMissing(false);
+    setName("");
+    setUnit("unidad");
+    setQuantity("1");
+    setMinimum("1");
+    setLocation("");
+    setLinkProductId(undefined);
+  };
+  const close = () => {
+    reset();
+    onClose();
+  };
+  const lookup = async (raw: string) => {
+    const value = raw.trim();
+    if (!value) return;
+    setLocked(true);
+    setCode(value);
+    setMissing(false);
+    setFound(undefined);
+    try {
+      setFound(
+        await request(
+          `/api/homes/${homeId}/products/by-barcode/${encodeURIComponent(value)}`,
+        ),
+      );
+    } catch (error) {
+      if (messageFrom(error).includes("404")) setMissing(true);
+      else {
+        Alert.alert("No se pudo consultar el código", messageFrom(error));
+        setLocked(false);
+      }
+    }
+  };
+  const scan = (result: BarcodeScanningResult) => {
+    if (!locked) lookup(result.data);
+  };
+  const create = useMutation({
+    mutationFn: () =>
+      request(`/api/homes/${homeId}/products`, {
+        method: "POST",
+        body: JSON.stringify({
+          name,
+          quantity: Number(quantity),
+          unit,
+          minimumQuantity: Number(minimum),
+          location: location.trim() || null,
+          barcode: code,
+        }),
+      }),
+    onSuccess: (product: ProductItem) => {
+      setFound(product);
+      setMissing(false);
+      refresh();
+    },
+    onError: (error) =>
+      Alert.alert("No se pudo crear el producto", error.message),
+  });
+  const link = useMutation({
+    mutationFn: () =>
+      request(`/api/homes/${homeId}/products/${linkProductId}/barcode`, {
+        method: "PUT",
+        body: JSON.stringify({ barcode: code }),
+      }),
+    onSuccess: (product: ProductItem) => {
+      setFound(product);
+      setMissing(false);
+      refresh();
+    },
+    onError: (error) =>
+      Alert.alert("No se pudo vincular el código", error.message),
+  });
+  const increment = useMutation({
+    mutationFn: () =>
+      queueableRequest(
+        homeId,
+        `/api/homes/${homeId}/products/${found!.id}/movements`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            quantityDelta: 1,
+            reason: "BarcodeScan",
+            idempotencyKey: `scan-${Date.now()}-${Math.random()}`,
+          }),
+        },
+      ),
+    onSuccess: () => {
+      refresh();
+      close();
+    },
+    onError: (error) =>
+      Alert.alert("No se pudo actualizar el stock", error.message),
+  });
+  const canCreate =
+    name.trim() && unit.trim() && Number(quantity) >= 0 && Number(minimum) >= 0;
+  return (
+    <Modal visible={visible} animationType="slide" onRequestClose={close}>
+      <SafeAreaView style={styles.scannerPage}>
+        <View style={styles.secondaryHeader}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Volver al inventario"
+            style={styles.backButton}
+            onPress={close}
+          >
+            <Text style={styles.backButtonText}>← Volver</Text>
+          </Pressable>
+          <View>
+            <Text style={styles.eyebrow}>INVENTARIO</Text>
+            <Text style={styles.modalTitle}>Escanear producto</Text>
+          </View>
+        </View>
+        {!code ? (
+          <>
+            <View style={styles.manualBarcode}>
+              <TextInput
+                style={[styles.input, { flex: 1 }]}
+                placeholder="Código manual"
+                value={manualCode}
+                onChangeText={setManualCode}
+                autoCapitalize="none"
+              />
+              <Pressable
+                style={styles.smallPrimaryButton}
+                onPress={() => lookup(manualCode)}
+              >
+                <Text style={styles.smallPrimaryText}>Buscar</Text>
+              </Pressable>
+            </View>
+            {!permission ? (
+              <ActivityIndicator />
+            ) : !permission.granted ? (
+              <View style={styles.empty}>
+                <Text style={styles.cardTitle}>Permiso de cámara</Text>
+                <Text style={styles.muted}>
+                  Necesitamos la cámara para leer el código del producto.
+                </Text>
+                <Pressable style={styles.button} onPress={requestPermission}>
+                  <Text style={styles.buttonText}>Permitir cámara</Text>
+                </Pressable>
+              </View>
+            ) : (
+              <View style={styles.cameraFrame}>
+                <CameraView
+                  style={styles.camera}
+                  facing="back"
+                  barcodeScannerSettings={{
+                    barcodeTypes: [
+                      "ean13",
+                      "ean8",
+                      "upc_a",
+                      "upc_e",
+                      "code128",
+                      "code39",
+                      "code93",
+                      "itf14",
+                      "codabar",
+                      "datamatrix",
+                    ],
+                  }}
+                  onBarcodeScanned={locked ? undefined : scan}
+                />
+                <View style={styles.scanGuide} />
+                <Text style={styles.cameraHelp}>
+                  Coloca el código dentro del recuadro
+                </Text>
+              </View>
+            )}
+          </>
+        ) : found ? (
+          <View style={styles.scanResult}>
+            <Text style={styles.eyebrow}>PRODUCTO ENCONTRADO</Text>
+            <Text style={styles.brand}>{found.name}</Text>
+            <Text style={styles.muted}>
+              {found.quantity} {found.unit} ·{" "}
+              {found.location ?? "Sin ubicación"}
+            </Text>
+            <Text style={styles.barcodeText}>{code}</Text>
+            <Pressable
+              style={styles.button}
+              disabled={increment.isPending}
+              onPress={() => increment.mutate()}
+            >
+              <Text style={styles.buttonText}>Añadir 1 al inventario</Text>
+            </Pressable>
+            <Pressable style={styles.secondaryButton} onPress={reset}>
+              <Text style={styles.secondaryButtonText}>Escanear otro</Text>
+            </Pressable>
+          </View>
+        ) : missing ? (
+          <ScrollView contentContainerStyle={{ gap: 10, paddingBottom: 30 }}>
+            <Text style={styles.eyebrow}>CÓDIGO NO REGISTRADO</Text>
+            <Text style={styles.barcodeText}>{code}</Text>
+            <Text style={styles.sectionTitle}>Crear producto</Text>
+            <TextInput
+              style={styles.input}
+              placeholder="Nombre"
+              value={name}
+              onChangeText={setName}
+            />
+            <View style={styles.manualBarcode}>
+              <TextInput
+                style={[styles.input, { flex: 1 }]}
+                placeholder="Cantidad"
+                keyboardType="decimal-pad"
+                value={quantity}
+                onChangeText={setQuantity}
+              />
+              <TextInput
+                style={[styles.input, { flex: 1 }]}
+                placeholder="Unidad"
+                value={unit}
+                onChangeText={setUnit}
+              />
+            </View>
+            <TextInput
+              style={styles.input}
+              placeholder="Stock mínimo"
+              keyboardType="decimal-pad"
+              value={minimum}
+              onChangeText={setMinimum}
+            />
+            <TextInput
+              style={styles.input}
+              placeholder="Ubicación"
+              value={location}
+              onChangeText={setLocation}
+            />
+            <Pressable
+              style={[
+                styles.button,
+                (!canCreate || create.isPending) && styles.disabledButton,
+              ]}
+              disabled={!canCreate || create.isPending}
+              onPress={() => create.mutate()}
+            >
+              <Text style={styles.buttonText}>Crear con este código</Text>
+            </Pressable>
+            <Text style={styles.sectionTitle}>
+              O vincularlo a uno existente
+            </Text>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+              {products
+                .filter((product) => !product.barcode)
+                .map((product) => (
+                  <Pressable
+                    key={product.id}
+                    style={[
+                      styles.memberChip,
+                      linkProductId === product.id && styles.memberChipActive,
+                    ]}
+                    onPress={() => setLinkProductId(product.id)}
+                  >
+                    <Text>{product.name}</Text>
+                  </Pressable>
+                ))}
+            </ScrollView>
+            <Pressable
+              style={[
+                styles.secondaryButton,
+                (!linkProductId || link.isPending) && styles.disabledButton,
+              ]}
+              disabled={!linkProductId || link.isPending}
+              onPress={() => link.mutate()}
+            >
+              <Text style={styles.secondaryButtonText}>
+                Vincular producto seleccionado
+              </Text>
+            </Pressable>
+            <Pressable style={styles.secondaryButton} onPress={reset}>
+              <Text style={styles.secondaryButtonText}>Escanear otro</Text>
+            </Pressable>
+          </ScrollView>
+        ) : (
+          <ActivityIndicator />
+        )}
+      </SafeAreaView>
+    </Modal>
+  );
+}
+function InventoryBoard({
+  products,
+  homeId,
+  isLoading,
+}: {
+  products: ProductItem[];
+  homeId: string;
+  isLoading: boolean;
+}) {
+  const qc = useQueryClient();
+  const [scannerOpen, setScannerOpen] = useState(false);
+  const [batchProduct, setBatchProduct] = useState<ProductItem>();
+  const [batchQuantity, setBatchQuantity] = useState("1");
+  const [expiresOn, setExpiresOn] = useState("");
+  const [lotCode, setLotCode] = useState("");
+  const [batchLocation, setBatchLocation] = useState("");
+  const refresh = () => {
+    qc.invalidateQueries({ queryKey: ["products", homeId] });
+    qc.invalidateQueries({ queryKey: ["alerts", homeId] });
+  };
+  const movement = useMutation({
+    mutationFn: ({ productId, delta }: { productId: string; delta: number }) =>
+      queueableRequest(
+        homeId,
+        `/api/homes/${homeId}/products/${productId}/movements`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            quantityDelta: delta,
+            reason: "ManualAdjustment",
+            idempotencyKey: `mobile-${Date.now()}-${Math.random()}`,
+          }),
+        },
+      ),
+    onSuccess: refresh,
+    onError: (error) =>
+      Alert.alert("No se pudo actualizar el stock", error.message),
+  });
+  const createBatch = useMutation({
+    mutationFn: () =>
+      queueableRequest(
+        homeId,
+        `/api/homes/${homeId}/products/${batchProduct!.id}/batches`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            quantity: Number(batchQuantity),
+            expiresOn,
+            lotCode: lotCode.trim() || null,
+            location: batchLocation.trim() || null,
+            idempotencyKey: `batch-${Date.now()}-${Math.random()}`,
+          }),
+        },
+      ),
+    onSuccess: () => {
+      setBatchProduct(undefined);
+      setBatchQuantity("1");
+      setLotCode("");
+      setBatchLocation("");
+      refresh();
+    },
+    onError: (error) =>
+      Alert.alert("No se pudo guardar el lote", error.message),
+  });
+  if (isLoading) return <ActivityIndicator />;
+  const validBatch =
+    !!batchProduct &&
+    Number(batchQuantity) > 0 &&
+    /^\d{4}-\d{2}-\d{2}$/.test(expiresOn);
+  return (
+    <>
+      <Pressable style={styles.scanButton} onPress={() => setScannerOpen(true)}>
+        <Text style={styles.scanButtonText}>▣ Escanear código de barras</Text>
+      </Pressable>
+      {products.length ? (
+        <ScrollView contentContainerStyle={{ gap: 12, paddingBottom: 40 }}>
+          {products.map((product) => {
+            const low = product.quantity <= product.minimumQuantity;
+            return (
+              <View key={product.id} style={styles.card}>
+                <View style={styles.inventoryHeader}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.cardTitle}>{product.name}</Text>
+                    <Text style={styles.muted}>
+                      {product.location ?? "Sin ubicación"}
+                      {low ? " · Stock bajo" : ""}
+                      {product.barcode ? ` · ${product.barcode}` : ""}
+                    </Text>
+                  </View>
+                  <View
+                    style={[styles.stockBadge, low && styles.lowStockBadge]}
+                  >
+                    <Text style={styles.stockNumber}>{product.quantity}</Text>
+                    <Text style={styles.stockUnit}>{product.unit}</Text>
+                  </View>
+                </View>
+                <View style={styles.stockActions}>
+                  <Pressable
+                    style={styles.stockAction}
+                    onPress={() =>
+                      movement.mutate({ productId: product.id, delta: -1 })
+                    }
+                  >
+                    <Text style={styles.stockActionText}>− Retirar</Text>
+                  </Pressable>
+                  <Pressable
+                    style={styles.stockAction}
+                    onPress={() =>
+                      movement.mutate({ productId: product.id, delta: 1 })
+                    }
+                  >
+                    <Text style={styles.stockActionText}>＋ Añadir</Text>
+                  </Pressable>
+                </View>
+                <Pressable
+                  style={styles.batchButton}
+                  onPress={() => {
+                    setBatchProduct(product);
+                    setBatchLocation(product.location ?? "");
+                    setExpiresOn(
+                      toDateKey(new Date(Date.now() + 7 * 86400000)),
+                    );
+                  }}
+                >
+                  <Text style={styles.batchButtonText}>
+                    ＋ Lote con caducidad
+                  </Text>
+                </Pressable>
+              </View>
+            );
+          })}
+        </ScrollView>
+      ) : (
+        <View style={styles.empty}>
+          <Text style={styles.cardTitle}>Inventario vacío</Text>
+          <Text style={styles.muted}>
+            Escanea un producto o añádelo desde el botón superior.
+          </Text>
+        </View>
+      )}
+      <BarcodeScannerModal
+        visible={scannerOpen}
+        products={products}
+        homeId={homeId}
+        onClose={() => setScannerOpen(false)}
+      />
+      <Modal
+        visible={!!batchProduct}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setBatchProduct(undefined)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalCard}>
+            <View style={styles.modalHeader}>
+              <View>
+                <Text style={styles.eyebrow}>ENTRADA DE INVENTARIO</Text>
+                <Text style={styles.modalTitle}>{batchProduct?.name}</Text>
+              </View>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Cerrar modal"
+                style={styles.closeButton}
+                onPress={() => setBatchProduct(undefined)}
+              >
+                <Text style={styles.closeButtonText}>×</Text>
+              </Pressable>
+            </View>
+            <Text style={styles.fieldLabel}>
+              Cantidad ({batchProduct?.unit})
+            </Text>
+            <TextInput
+              style={styles.input}
+              keyboardType="decimal-pad"
+              value={batchQuantity}
+              onChangeText={setBatchQuantity}
+            />
+            <Text style={styles.fieldLabel}>Fecha de caducidad</Text>
+            <TextInput
+              style={styles.input}
+              placeholder="AAAA-MM-DD"
+              value={expiresOn}
+              onChangeText={setExpiresOn}
+            />
+            <Text style={styles.fieldLabel}>Lote (opcional)</Text>
+            <TextInput
+              style={styles.input}
+              placeholder="Ej. L-2026-04"
+              value={lotCode}
+              onChangeText={setLotCode}
+            />
+            <Text style={styles.fieldLabel}>Ubicación (opcional)</Text>
+            <TextInput
+              style={styles.input}
+              placeholder="Ej. Despensa"
+              value={batchLocation}
+              onChangeText={setBatchLocation}
+            />
+            <View style={styles.modalActions}>
+              <Pressable
+                style={styles.secondaryButton}
+                onPress={() => setBatchProduct(undefined)}
+              >
+                <Text style={styles.secondaryButtonText}>Cancelar</Text>
+              </Pressable>
+              <Pressable
+                style={[
+                  styles.button,
+                  (!validBatch || createBatch.isPending) &&
+                    styles.disabledButton,
+                ]}
+                disabled={!validBatch || createBatch.isPending}
+                onPress={() => createBatch.mutate()}
+              >
+                <Text style={styles.buttonText}>
+                  {createBatch.isPending ? "Guardando…" : "Guardar lote"}
+                </Text>
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      </Modal>
+    </>
+  );
+}
+
+type LowStockAlert = ProductItem;
+type ExpiryAlert = {
+  id: string;
+  productId: string;
+  productName: string;
+  unit: string;
+  quantity: number;
+  expiresOn: string;
+  lotCode?: string;
+  location?: string;
+  daysRemaining: number;
+};
+type HomeAlerts = {
+  generatedFor: string;
+  thresholdDays: number;
+  lowStock: LowStockAlert[];
+  expiring: ExpiryAlert[];
+};
+function AlertsPanel({
+  homeId,
+  onClose,
+}: {
+  homeId: string;
+  onClose: () => void;
+}) {
+  const qc = useQueryClient();
+  const alerts = useQuery<HomeAlerts>({
+    queryKey: ["alerts", homeId],
+    queryFn: () => request(`/api/homes/${homeId}/alerts`),
+  });
+  const consume = useMutation({
+    mutationFn: (batch: ExpiryAlert) =>
+      queueableRequest(
+        homeId,
+        `/api/homes/${homeId}/products/${batch.productId}/batches/${batch.id}/consume`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            quantity: batch.quantity,
+            idempotencyKey: `expiry-${Date.now()}-${Math.random()}`,
+          }),
+        },
+      ),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["alerts", homeId] });
+      qc.invalidateQueries({ queryKey: ["products", homeId] });
+    },
+    onError: (error) =>
+      Alert.alert("No se pudo actualizar el lote", error.message),
+  });
+  const exhaust = (batch: ExpiryAlert) =>
+    Alert.alert(
+      "Marcar lote agotado",
+      `Se retirarán ${batch.quantity} ${batch.unit} de ${batch.productName}.`,
+      [
+        { text: "Cancelar", style: "cancel" },
+        {
+          text: "Confirmar",
+          style: "destructive",
+          onPress: () => consume.mutate(batch),
+        },
+      ],
+    );
+  return (
+    <View style={{ flex: 1 }}>
+      <View style={styles.secondaryHeader}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Volver"
+          style={styles.backButton}
+          onPress={onClose}
+        >
+          <Text style={styles.backButtonText}>← Volver</Text>
+        </Pressable>
+        <View>
+          <Text style={styles.eyebrow}>INVENTARIO</Text>
+          <Text style={styles.brand}>Alertas</Text>
+        </View>
+      </View>
+      {alerts.isLoading ? (
+        <ActivityIndicator />
+      ) : (
+        <ScrollView contentContainerStyle={{ gap: 12, paddingBottom: 40 }}>
+          <Text style={styles.sectionTitle}>Stock bajo</Text>
+          {alerts.data?.lowStock.length ? (
+            alerts.data.lowStock.map((product) => (
+              <View key={product.id} style={styles.card}>
+                <View style={styles.inventoryHeader}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.cardTitle}>{product.name}</Text>
+                    <Text style={styles.muted}>
+                      Mínimo: {product.minimumQuantity} {product.unit} ·{" "}
+                      {product.location ?? "Sin ubicación"}
+                    </Text>
+                  </View>
+                  <View style={[styles.stockBadge, styles.lowStockBadge]}>
+                    <Text style={styles.stockNumber}>{product.quantity}</Text>
+                    <Text style={styles.stockUnit}>{product.unit}</Text>
+                  </View>
+                </View>
+              </View>
+            ))
+          ) : (
+            <Text style={styles.muted}>No hay productos bajo mínimos.</Text>
+          )}
+          <Text style={styles.sectionTitle}>Próximas caducidades</Text>
+          {alerts.data?.expiring.length ? (
+            alerts.data.expiring.map((batch) => (
+              <View key={batch.id} style={styles.card}>
+                <View style={styles.inventoryHeader}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.cardTitle}>{batch.productName}</Text>
+                    <Text style={styles.muted}>
+                      {batch.expiresOn} ·{" "}
+                      {batch.daysRemaining < 0
+                        ? `Caducó hace ${Math.abs(batch.daysRemaining)} días`
+                        : batch.daysRemaining === 0
+                          ? "Caduca hoy"
+                          : `${batch.daysRemaining} días`}
+                    </Text>
+                    <Text style={styles.muted}>
+                      {batch.quantity} {batch.unit}
+                      {batch.lotCode ? ` · Lote ${batch.lotCode}` : ""}
+                      {batch.location ? ` · ${batch.location}` : ""}
+                    </Text>
+                  </View>
+                  <Pressable
+                    style={styles.expiryAction}
+                    disabled={consume.isPending}
+                    onPress={() => exhaust(batch)}
+                  >
+                    <Text style={styles.expiryActionText}>Agotado</Text>
+                  </Pressable>
+                </View>
+              </View>
+            ))
+          ) : (
+            <Text style={styles.muted}>
+              No hay lotes que caduquen en los próximos{" "}
+              {alerts.data?.thresholdDays ?? 14} días.
+            </Text>
+          )}
+        </ScrollView>
+      )}
+    </View>
+  );
+}
+
+type ReminderItem = {
+  id: string;
+  targetType: "Task" | "Event";
+  targetId: string;
+  title: string;
+  scheduledAt: string;
+  sentAt?: string;
+  deliveryAttempts: number;
+  lastError?: string;
+};
+function RemindersPanel({
+  homeId,
+  onClose,
+}: {
+  homeId: string;
+  onClose: () => void;
+}) {
+  const qc = useQueryClient();
+  const reminders = useQuery<ReminderItem[]>({
+    queryKey: ["reminders", homeId],
+    queryFn: () => request(`/api/homes/${homeId}/reminders`),
+  });
+  const [notificationStatus, setNotificationStatus] = useState("");
+  const cancel = useMutation({
+    mutationFn: (id: string) =>
+      queueableRequest(homeId, `/api/homes/${homeId}/reminders/${id}`, {
+        method: "DELETE",
+      }),
+    onSuccess: async (_, id) => {
+      await cancelLocalReminder(id);
+      qc.invalidateQueries({ queryKey: ["reminders", homeId] });
+    },
+    onError: (error) => Alert.alert("No se pudo cancelar", error.message),
+  });
+  const enable = async () => {
+    try {
+      const mode = await configureNotifications();
+      setNotificationStatus(
+        mode === "web"
+          ? "En web puedes gestionar recordatorios, pero las notificaciones del sistema requieren Android o iOS."
+          : mode === "remote"
+            ? "Push activado para este dispositivo."
+            : "Notificaciones locales activadas. Para push remoto configura el proyecto EAS.",
+      );
+    } catch (error) {
+      Alert.alert("Notificaciones no activadas", messageFrom(error));
+    }
+  };
+  return (
+    <View style={{ flex: 1 }}>
+      <View style={styles.secondaryHeader}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Volver"
+          style={styles.backButton}
+          onPress={onClose}
+        >
+          <Text style={styles.backButtonText}>← Volver</Text>
+        </Pressable>
+        <View>
+          <Text style={styles.eyebrow}>AGENDA Y TAREAS</Text>
+          <Text style={styles.brand}>Recordatorios</Text>
+        </View>
+      </View>
+      <Pressable style={styles.createButton} onPress={enable}>
+        <Text style={styles.createButtonText}>
+          Activar notificaciones en este dispositivo
+        </Text>
+      </Pressable>
+      {!!notificationStatus && (
+        <Text style={styles.notificationHelp}>{notificationStatus}</Text>
+      )}
+      {reminders.isLoading ? (
+        <ActivityIndicator />
+      ) : (
+        <ScrollView contentContainerStyle={{ gap: 12, paddingBottom: 40 }}>
+          {reminders.data?.length ? (
+            reminders.data.map((reminder) => (
+              <View key={reminder.id} style={styles.card}>
+                <View style={styles.inventoryHeader}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.cardTitle}>{reminder.title}</Text>
+                    <Text style={styles.muted}>
+                      {new Date(reminder.scheduledAt).toLocaleString("es-ES")}
+                      {reminder.sentAt ? " · Enviado" : " · Pendiente"}
+                    </Text>
+                    {reminder.lastError && (
+                      <Text style={styles.reminderError}>
+                        Último intento: {reminder.lastError}
+                      </Text>
+                    )}
+                  </View>
+                  {!reminder.sentAt && (
+                    <Pressable
+                      style={styles.expiryAction}
+                      disabled={cancel.isPending}
+                      onPress={() => cancel.mutate(reminder.id)}
+                    >
+                      <Text style={styles.expiryActionText}>Cancelar</Text>
+                    </Pressable>
+                  )}
+                </View>
+              </View>
+            ))
+          ) : (
+            <View style={styles.empty}>
+              <Text style={styles.cardTitle}>Sin recordatorios</Text>
+              <Text style={styles.muted}>
+                Puedes añadirlos al crear una tarea o un evento.
+              </Text>
+            </View>
+          )}
+        </ScrollView>
+      )}
+    </View>
+  );
+}
+
+type ShoppingItem = {
+  id: string;
+  name: string;
+  quantity: number;
+  unit: string;
+  isPurchased: boolean;
+  isReceived: boolean;
+};
+type ShoppingListItem = { id: string; name: string; items: ShoppingItem[] };
+function ShoppingBoard({
+  lists,
+  homeId,
+  isLoading,
+}: {
+  lists: ShoppingListItem[];
+  homeId: string;
+  isLoading: boolean;
+}) {
+  const qc = useQueryClient();
+  const [activeList, setActiveList] = useState<string>();
+  const [itemName, setItemName] = useState("");
+  const refresh = () =>
+    qc.invalidateQueries({ queryKey: ["shopping-lists", homeId] });
+  const addItem = useMutation({
+    mutationFn: () =>
+      request(`/api/homes/${homeId}/shopping-lists/${activeList}/items`, {
+        method: "POST",
+        body: JSON.stringify({ name: itemName, quantity: 1, unit: "unidad" }),
+      }),
+    onSuccess: () => {
+      setItemName("");
+      setActiveList(undefined);
+      refresh();
+    },
+  });
+  const toggle = useMutation({
+    mutationFn: ({ listId, item }: { listId: string; item: ShoppingItem }) =>
+      queueableRequest(
+        homeId,
+        `/api/homes/${homeId}/shopping-lists/${listId}/items/${item.id}`,
+        {
+          method: "PATCH",
+          body: JSON.stringify({ isPurchased: !item.isPurchased }),
+        },
+      ),
+    onSuccess: refresh,
+  });
+  const receive = useMutation({
+    mutationFn: (listId: string) =>
+      queueableRequest(
+        homeId,
+        `/api/homes/${homeId}/shopping-lists/${listId}/receive`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            idempotencyKey: `receipt-${Date.now()}-${Math.random()}`,
+          }),
+        },
+      ),
+    onSuccess: refresh,
+  });
+  if (isLoading) return <ActivityIndicator />;
+  if (!lists.length)
+    return (
+      <View style={styles.empty}>
+        <Text style={styles.cardTitle}>No hay listas</Text>
+        <Text style={styles.muted}>
+          Crea una lista de compra desde el botón superior.
+        </Text>
+      </View>
+    );
+  return (
+    <>
+      <ScrollView contentContainerStyle={{ gap: 14, paddingBottom: 40 }}>
+        {lists.map((list) => (
+          <View key={list.id} style={styles.card}>
+            <View style={styles.inventoryHeader}>
+              <View>
+                <Text style={styles.cardTitle}>{list.name}</Text>
+                <Text style={styles.muted}>
+                  {list.items?.filter((x) => !x.isPurchased).length ?? 0}{" "}
+                  pendientes
+                </Text>
+              </View>
+              <Pressable
+                style={styles.smallPrimaryButton}
+                onPress={() => setActiveList(list.id)}
+              >
+                <Text style={styles.smallPrimaryText}>＋ Producto</Text>
+              </Pressable>
+            </View>
+            {list.items?.map((item) => (
+              <Pressable
+                key={item.id}
+                style={styles.shoppingRow}
+                onPress={() => toggle.mutate({ listId: list.id, item })}
+              >
+                <View
+                  style={[
+                    styles.smallCheck,
+                    item.isPurchased && styles.smallCheckDone,
+                  ]}
+                >
+                  <Text style={styles.smallCheckText}>
+                    {item.isPurchased ? "✓" : ""}
+                  </Text>
+                </View>
+                <Text
+                  style={[
+                    styles.shoppingName,
+                    item.isPurchased && styles.completedText,
+                  ]}
+                >
+                  {item.name}
+                </Text>
+                <Text style={styles.muted}>
+                  {item.quantity} {item.unit}
+                </Text>
+              </Pressable>
+            ))}
+            {!!list.items?.some((x) => x.isPurchased && !x.isReceived) && (
+              <Pressable
+                style={styles.receiveButton}
+                onPress={() => receive.mutate(list.id)}
+              >
+                <Text style={styles.receiveButtonText}>
+                  Confirmar entrada en casa
+                </Text>
+              </Pressable>
+            )}
+          </View>
+        ))}
+      </ScrollView>
+      <Modal
+        visible={!!activeList}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setActiveList(undefined)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalCard}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>Añadir producto</Text>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Cerrar modal"
+                style={styles.closeButton}
+                onPress={() => setActiveList(undefined)}
+              >
+                <Text style={styles.closeButtonText}>×</Text>
+              </Pressable>
+            </View>
+            <Text style={styles.fieldLabel}>Producto solicitado</Text>
+            <TextInput
+              autoFocus
+              style={styles.input}
+              placeholder="Ej. Leche"
+              value={itemName}
+              onChangeText={setItemName}
+            />
+            <View style={styles.modalActions}>
+              <Pressable
+                style={styles.secondaryButton}
+                onPress={() => setActiveList(undefined)}
+              >
+                <Text style={styles.secondaryButtonText}>Cancelar</Text>
+              </Pressable>
+              <Pressable
+                style={[
+                  styles.button,
+                  !itemName.trim() && styles.disabledButton,
+                ]}
+                disabled={!itemName.trim()}
+                onPress={() => addItem.mutate()}
+              >
+                <Text style={styles.buttonText}>Añadir</Text>
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      </Modal>
+    </>
+  );
+}
+
+type StoredFile = {
+  id: string;
+  originalFileName: string;
+  contentType: string;
+  size: number;
+  downloadUrl: string;
+};
+type IssueAttachment = StoredFile & { createdById: string; createdAt: string };
+type IssueItem = {
+  id: string;
+  title: string;
+  description?: string;
+  location?: string;
+  priority: string;
+  status: string;
+  assignedUserId?: string;
+  linkedTaskId?: string;
+  attachments: IssueAttachment[];
+};
+const attachmentTypes = [
+  "image/*",
+  "application/pdf",
+  "text/plain",
+  "application/msword",
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  "application/vnd.ms-excel",
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+];
+function formatFileSize(size: number) {
+  return size < 1024
+    ? `${size} B`
+    : size < 1024 * 1024
+      ? `${(size / 1024).toFixed(1)} KB`
+      : `${(size / 1024 / 1024).toFixed(1)} MB`;
+}
+async function uploadIssueAttachment(
+  homeId: string,
+  issueId: string,
+  asset: DocumentPicker.DocumentPickerAsset,
+) {
+  const form = new FormData();
+  if (Platform.OS === "web" && asset.file) form.append("file", asset.file);
+  else
+    form.append("file", {
+      uri: asset.uri,
+      name: asset.name,
+      type: asset.mimeType ?? "application/octet-stream",
+    } as unknown as Blob);
+  return request(`/api/homes/${homeId}/issues/${issueId}/attachments`, {
+    method: "POST",
+    body: form,
+  });
+}
+async function openStoredFile(attachment: StoredFile) {
+  const token = await getAccessToken();
+  const headers: Record<string, string> = token
+    ? { Authorization: `Bearer ${token}` }
+    : {};
+  if (Platform.OS === "web") {
+    const response = await fetch(`${API}${attachment.downloadUrl}`, {
+      headers,
+    });
+    if (!response.ok)
+      throw new Error((await response.text()) || `Error ${response.status}`);
+    const objectUrl = URL.createObjectURL(await response.blob());
+    const link = document.createElement("a");
+    link.href = objectUrl;
+    link.download = attachment.originalFileName;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+    return;
+  }
+  const safeName = attachment.originalFileName.replace(/[^a-zA-Z0-9._-]/g, "_");
+  const downloaded = await File.downloadFileAsync(
+    `${API}${attachment.downloadUrl}`,
+    new File(Paths.cache, `${attachment.id}-${safeName}`),
+    { headers, idempotent: true },
+  );
+  if (await downloaded.canPreview({ mimeType: attachment.contentType })) {
+    await downloaded.preview({
+      title: attachment.originalFileName,
+      mimeType: attachment.contentType,
+    });
+    return;
+  }
+  if (await Sharing.isAvailableAsync()) {
+    await Sharing.shareAsync(downloaded.uri, {
+      dialogTitle: attachment.originalFileName,
+      mimeType: attachment.contentType,
+    });
+    return;
+  }
+  throw new Error("No hay una aplicación compatible para abrir este archivo.");
+}
+function IssuesPanel({
+  homeId,
+  members,
+  onClose,
+}: {
+  homeId: string;
+  members: Member[];
+  onClose: () => void;
+}) {
+  const qc = useQueryClient();
+  const [createOpen, setCreateOpen] = useState(false);
+  const [attachmentIssue, setAttachmentIssue] = useState<IssueItem>();
+  const [pickedAttachment, setPickedAttachment] =
+    useState<DocumentPicker.DocumentPickerAsset>();
+  const [title, setTitle] = useState("");
+  const [description, setDescription] = useState("");
+  const [location, setLocation] = useState("");
+  const [assignee, setAssignee] = useState<string>();
+  const issues = useQuery<IssueItem[]>({
+    queryKey: ["issues", homeId],
+    queryFn: () => request(`/api/homes/${homeId}/issues`),
+  });
+  const refresh = () => qc.invalidateQueries({ queryKey: ["issues", homeId] });
+  const create = useMutation({
+    mutationFn: () =>
+      request(`/api/homes/${homeId}/issues`, {
+        method: "POST",
+        body: JSON.stringify({
+          title,
+          description,
+          location,
+          priority: "Normal",
+          assignedUserId: assignee,
+        }),
+      }),
+    onSuccess: () => {
+      setTitle("");
+      setDescription("");
+      setLocation("");
+      setAssignee(undefined);
+      setCreateOpen(false);
+      refresh();
+    },
+    onError: (error) => Alert.alert("No se pudo registrar", messageFrom(error)),
+  });
+  const update = useMutation({
+    mutationFn: ({ id, status }: { id: string; status: string }) =>
+      queueableRequest(homeId, `/api/homes/${homeId}/issues/${id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ status }),
+      }),
+    onSuccess: refresh,
+    onError: (error) =>
+      Alert.alert("No se pudo actualizar", messageFrom(error)),
+  });
+  const createTask = useMutation({
+    mutationFn: (id: string) =>
+      request(`/api/homes/${homeId}/issues/${id}/create-task`, {
+        method: "POST",
+      }),
+    onSuccess: () => {
+      refresh();
+      qc.invalidateQueries({ queryKey: ["tasks", homeId] });
+    },
+    onError: (error) =>
+      Alert.alert("No se pudo crear la tarea", messageFrom(error)),
+  });
+  const upload = useMutation({
+    mutationFn: ({
+      issueId,
+      asset,
+    }: {
+      issueId: string;
+      asset: DocumentPicker.DocumentPickerAsset;
+    }) => uploadIssueAttachment(homeId, issueId, asset),
+    onSuccess: () => {
+      setAttachmentIssue(undefined);
+      setPickedAttachment(undefined);
+      refresh();
+    },
+    onError: (error) =>
+      Alert.alert("No se pudo subir el archivo", messageFrom(error)),
+  });
+  const removeAttachment = useMutation({
+    mutationFn: ({
+      issueId,
+      attachmentId,
+    }: {
+      issueId: string;
+      attachmentId: string;
+    }) =>
+      request(
+        `/api/homes/${homeId}/issues/${issueId}/attachments/${attachmentId}`,
+        { method: "DELETE" },
+      ),
+    onSuccess: refresh,
+    onError: (error) => Alert.alert("No se pudo eliminar", messageFrom(error)),
+  });
+  const pickAttachment = async () => {
+    try {
+      const result = await DocumentPicker.getDocumentAsync({
+        type: attachmentTypes,
+        copyToCacheDirectory: true,
+        multiple: false,
+      });
+      if (result.canceled) return;
+      const asset = result.assets[0];
+      if ((asset.size ?? 0) > 10 * 1024 * 1024) {
+        Alert.alert(
+          "Archivo demasiado grande",
+          "El tamaño máximo permitido es 10 MB.",
+        );
+        return;
+      }
+      setPickedAttachment(asset);
+    } catch (error) {
+      Alert.alert("No se pudo seleccionar", messageFrom(error));
+    }
+  };
+  const closeAttachmentModal = () => {
+    if (upload.isPending) return;
+    setAttachmentIssue(undefined);
+    setPickedAttachment(undefined);
+  };
+  const confirmDelete = (issueId: string, attachment: IssueAttachment) =>
+    Alert.alert(
+      "Eliminar archivo",
+      `¿Quieres eliminar ${attachment.originalFileName}?`,
+      [
+        { text: "Cancelar", style: "cancel" },
+        {
+          text: "Eliminar",
+          style: "destructive",
+          onPress: () =>
+            removeAttachment.mutate({ issueId, attachmentId: attachment.id }),
+        },
+      ],
+    );
+  const openAttachment = (attachment: IssueAttachment) =>
+    openStoredFile(attachment).catch((error) =>
+      Alert.alert("No se pudo abrir", messageFrom(error)),
+    );
+  return (
+    <View style={{ flex: 1 }}>
+      <View style={styles.secondaryHeader}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Volver"
+          style={styles.backButton}
+          onPress={onClose}
+        >
+          <Text style={styles.backButtonText}>‹ Volver</Text>
+        </Pressable>
+        <View>
+          <Text style={styles.eyebrow}>MANTENIMIENTO</Text>
+          <Text style={styles.modalTitle}>Incidencias</Text>
+        </View>
+      </View>
+      <Pressable
+        style={styles.createButton}
+        onPress={() => setCreateOpen(true)}
+      >
+        <Text style={styles.createButtonPlus}>＋</Text>
+        <Text style={styles.createButtonText}>Registrar incidencia</Text>
+      </Pressable>
+      {issues.isLoading ? (
+        <ActivityIndicator />
+      ) : (
+        <ScrollView contentContainerStyle={{ gap: 12, paddingBottom: 40 }}>
+          {issues.data?.length ? (
+            issues.data.map((issue) => {
+              const member = members.find(
+                (x) => x.userId === issue.assignedUserId,
+              );
+              return (
+                <View key={issue.id} style={styles.card}>
+                  <View style={styles.inventoryHeader}>
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.cardTitle}>{issue.title}</Text>
+                      <Text style={styles.muted}>
+                        {issue.location ?? "Sin ubicación"} ·{" "}
+                        {member?.name ?? "Sin responsable"}
+                      </Text>
+                    </View>
+                    <View
+                      style={[
+                        styles.issueBadge,
+                        issue.status === "Resolved" && styles.resolvedBadge,
+                      ]}
+                    >
+                      <Text style={styles.issueBadgeText}>
+                        {issueStatusLabels[issue.status] ?? issue.status}
+                      </Text>
+                    </View>
+                  </View>
+                  {issue.description && (
+                    <Text style={styles.issueDescription}>
+                      {issue.description}
+                    </Text>
+                  )}
+                  <View style={styles.attachmentsHeader}>
+                    <Text style={styles.attachmentTitle}>
+                      Archivos ({issue.attachments?.length ?? 0})
+                    </Text>
+                    <Pressable
+                      style={styles.addAttachmentButton}
+                      onPress={() => setAttachmentIssue(issue)}
+                    >
+                      <Text style={styles.addAttachmentText}>＋ Añadir</Text>
+                    </Pressable>
+                  </View>
+                  {issue.attachments?.map((attachment) => (
+                    <View key={attachment.id} style={styles.attachmentRow}>
+                      <Pressable
+                        style={styles.attachmentInfo}
+                        onPress={() => openAttachment(attachment)}
+                      >
+                        <Text style={styles.attachmentName} numberOfLines={1}>
+                          {attachment.originalFileName}
+                        </Text>
+                        <Text style={styles.attachmentMeta}>
+                          {formatFileSize(attachment.size)} · Abrir
+                        </Text>
+                      </Pressable>
+                      <Pressable
+                        accessibilityLabel={`Eliminar ${attachment.originalFileName}`}
+                        style={styles.deleteAttachmentButton}
+                        onPress={() => confirmDelete(issue.id, attachment)}
+                      >
+                        <Text style={styles.deleteAttachmentText}>×</Text>
+                      </Pressable>
+                    </View>
+                  ))}
+                  <View style={styles.statusRow}>
+                    {issue.status !== "Repairing" &&
+                      issue.status !== "Resolved" && (
+                        <Pressable
+                          style={styles.statusChip}
+                          onPress={() =>
+                            update.mutate({ id: issue.id, status: "Repairing" })
+                          }
+                        >
+                          <Text style={styles.statusText}>En reparación</Text>
+                        </Pressable>
+                      )}
+                    {issue.status !== "Resolved" && (
+                      <Pressable
+                        style={styles.statusChip}
+                        onPress={() =>
+                          update.mutate({ id: issue.id, status: "Resolved" })
+                        }
+                      >
+                        <Text style={styles.statusText}>Resolver</Text>
+                      </Pressable>
+                    )}
+                    {!issue.linkedTaskId && (
+                      <Pressable
+                        style={styles.statusChip}
+                        onPress={() => createTask.mutate(issue.id)}
+                      >
+                        <Text style={styles.statusText}>Crear tarea</Text>
+                      </Pressable>
+                    )}
+                  </View>
+                </View>
+              );
+            })
+          ) : (
+            <View style={styles.empty}>
+              <Text style={styles.cardTitle}>Todo funciona</Text>
+              <Text style={styles.muted}>
+                No hay incidencias domésticas registradas.
+              </Text>
+            </View>
+          )}
+        </ScrollView>
+      )}
+      <Modal
+        visible={createOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setCreateOpen(false)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalCard}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>Nueva incidencia</Text>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Cerrar modal"
+                style={styles.closeButton}
+                onPress={() => setCreateOpen(false)}
+              >
+                <Text style={styles.closeButtonText}>×</Text>
+              </Pressable>
+            </View>
+            <Text style={styles.fieldLabel}>Qué ocurre</Text>
+            <TextInput
+              autoFocus
+              style={styles.input}
+              placeholder="Ej. El grifo pierde agua"
+              value={title}
+              onChangeText={setTitle}
+            />
+            <Text style={styles.fieldLabel}>Descripción</Text>
+            <TextInput
+              style={styles.input}
+              placeholder="Añade detalles"
+              value={description}
+              onChangeText={setDescription}
+            />
+            <Text style={styles.fieldLabel}>Ubicación</Text>
+            <TextInput
+              style={styles.input}
+              placeholder="Ej. Cocina"
+              value={location}
+              onChangeText={setLocation}
+            />
+            <Text style={styles.fieldLabel}>Responsable</Text>
+            <ScrollView horizontal>
+              {members.map((member) => (
+                <Pressable
+                  key={member.userId}
+                  style={[
+                    styles.memberChip,
+                    assignee === member.userId && styles.memberChipActive,
+                  ]}
+                  onPress={() => setAssignee(member.userId)}
+                >
+                  <Text>{member.name}</Text>
+                </Pressable>
+              ))}
+            </ScrollView>
+            <View style={styles.modalActions}>
+              <Pressable
+                style={styles.secondaryButton}
+                onPress={() => setCreateOpen(false)}
+              >
+                <Text style={styles.secondaryButtonText}>Cancelar</Text>
+              </Pressable>
+              <Pressable
+                style={[styles.button, !title.trim() && styles.disabledButton]}
+                disabled={!title.trim()}
+                onPress={() => create.mutate()}
+              >
+                <Text style={styles.buttonText}>Registrar</Text>
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      </Modal>
+      <Modal
+        visible={!!attachmentIssue}
+        transparent
+        animationType="fade"
+        onRequestClose={closeAttachmentModal}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalCard}>
+            <View style={styles.modalHeader}>
+              <View>
+                <Text style={styles.eyebrow}>INCIDENCIA</Text>
+                <Text style={styles.modalTitle}>Añadir archivo</Text>
+              </View>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Cerrar modal"
+                style={styles.closeButton}
+                onPress={closeAttachmentModal}
+              >
+                <Text style={styles.closeButtonText}>×</Text>
+              </Pressable>
+            </View>
+            <Text style={styles.muted}>{attachmentIssue?.title}</Text>
+            <Text style={styles.attachmentHelp}>
+              Imágenes, PDF, texto o documentos de Office. Máximo 10 MB.
+            </Text>
+            <Pressable style={styles.filePickerButton} onPress={pickAttachment}>
+              <Text style={styles.filePickerText}>
+                {pickedAttachment ? "Cambiar archivo" : "Seleccionar archivo"}
+              </Text>
+            </Pressable>
+            {pickedAttachment && (
+              <View style={styles.selectedFile}>
+                <Text style={styles.attachmentName} numberOfLines={2}>
+                  {pickedAttachment.name}
+                </Text>
+                <Text style={styles.attachmentMeta}>
+                  {formatFileSize(pickedAttachment.size ?? 0)}
+                </Text>
+              </View>
+            )}
+            <View style={styles.modalActions}>
+              <Pressable
+                style={styles.secondaryButton}
+                disabled={upload.isPending}
+                onPress={closeAttachmentModal}
+              >
+                <Text style={styles.secondaryButtonText}>Cancelar</Text>
+              </Pressable>
+              <Pressable
+                style={[
+                  styles.button,
+                  (!pickedAttachment || upload.isPending) &&
+                    styles.disabledButton,
+                ]}
+                disabled={!pickedAttachment || upload.isPending}
+                onPress={() =>
+                  attachmentIssue &&
+                  pickedAttachment &&
+                  upload.mutate({
+                    issueId: attachmentIssue.id,
+                    asset: pickedAttachment,
+                  })
+                }
+              >
+                <Text style={styles.buttonText}>
+                  {upload.isPending ? "Subiendo…" : "Subir"}
+                </Text>
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      </Modal>
+    </View>
+  );
+}
+const issueStatusLabels: Record<string, string> = {
+  Pending: "Pendiente",
+  Repairing: "En reparación",
+  Resolved: "Resuelta",
+};
+
+type SharedDocument = StoredFile & {
+  homeId: string;
+  createdById: string;
+  createdAt: string;
+  title: string;
+  description?: string;
+  isPrivate: boolean;
+  allowedUserIds: string[];
+  canManage: boolean;
+};
+async function uploadSharedDocument(
+  homeId: string,
+  title: string,
+  description: string,
+  isPrivate: boolean,
+  allowedUserIds: string[],
+  asset: DocumentPicker.DocumentPickerAsset,
+) {
+  const form = new FormData();
+  form.append("title", title);
+  form.append("description", description);
+  form.append("isPrivate", String(isPrivate));
+  if (isPrivate)
+    allowedUserIds.forEach((id) => form.append("allowedUserIds", id));
+  if (Platform.OS === "web" && asset.file) form.append("file", asset.file);
+  else
+    form.append("file", {
+      uri: asset.uri,
+      name: asset.name,
+      type: asset.mimeType ?? "application/octet-stream",
+    } as unknown as Blob);
+  return request(`/api/homes/${homeId}/documents`, {
+    method: "POST",
+    body: form,
+  });
+}
+function PrivacySelector({
+  isPrivate,
+  allowedUserIds,
+  members,
+  onPrivate,
+  onToggle,
+}: {
+  isPrivate: boolean;
+  allowedUserIds: string[];
+  members: Member[];
+  onPrivate: (value: boolean) => void;
+  onToggle: (id: string) => void;
+}) {
+  return (
+    <>
+      <View style={styles.privacyRow}>
+        <Pressable
+          style={[
+            styles.privacyOption,
+            !isPrivate && styles.privacyOptionActive,
+          ]}
+          onPress={() => onPrivate(false)}
+        >
+          <Text style={styles.privacyOptionText}>Todo el hogar</Text>
+        </Pressable>
+        <Pressable
+          style={[
+            styles.privacyOption,
+            isPrivate && styles.privacyOptionActive,
+          ]}
+          onPress={() => onPrivate(true)}
+        >
+          <Text style={styles.privacyOptionText}>Acceso restringido</Text>
+        </Pressable>
+      </View>
+      {isPrivate && (
+        <>
+          <Text style={styles.fieldLabel}>Personas con acceso</Text>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+            {members.map((member) => (
+              <Pressable
+                key={member.userId}
+                style={[
+                  styles.memberChip,
+                  allowedUserIds.includes(member.userId) &&
+                    styles.memberChipActive,
+                ]}
+                onPress={() => onToggle(member.userId)}
+              >
+                <Text>{member.name}</Text>
+              </Pressable>
+            ))}
+          </ScrollView>
+          <Text style={styles.attachmentMeta}>
+            El propietario siempre conserva el acceso.
+          </Text>
+        </>
+      )}
+    </>
+  );
+}
+function DocumentsPanel({
+  homeId,
+  members,
+  onClose,
+}: {
+  homeId: string;
+  members: Member[];
+  onClose: () => void;
+}) {
+  const qc = useQueryClient();
+  const [createOpen, setCreateOpen] = useState(false);
+  const [accessDocument, setAccessDocument] = useState<SharedDocument>();
+  const [title, setTitle] = useState("");
+  const [description, setDescription] = useState("");
+  const [isPrivate, setIsPrivate] = useState(false);
+  const [allowedUserIds, setAllowedUserIds] = useState<string[]>([]);
+  const [pickedFile, setPickedFile] =
+    useState<DocumentPicker.DocumentPickerAsset>();
+  const [accessPrivate, setAccessPrivate] = useState(false);
+  const [accessUserIds, setAccessUserIds] = useState<string[]>([]);
+  const documents = useQuery<SharedDocument[]>({
+    queryKey: ["documents", homeId],
+    queryFn: () => request(`/api/homes/${homeId}/documents`),
+  });
+  const refresh = () =>
+    qc.invalidateQueries({ queryKey: ["documents", homeId] });
+  const resetCreate = () => {
+    setCreateOpen(false);
+    setTitle("");
+    setDescription("");
+    setIsPrivate(false);
+    setAllowedUserIds([]);
+    setPickedFile(undefined);
+  };
+  const create = useMutation({
+    mutationFn: () =>
+      uploadSharedDocument(
+        homeId,
+        title.trim(),
+        description.trim(),
+        isPrivate,
+        allowedUserIds,
+        pickedFile!,
+      ),
+    onSuccess: () => {
+      resetCreate();
+      refresh();
+    },
+    onError: (error) =>
+      Alert.alert("No se pudo guardar el documento", messageFrom(error)),
+  });
+  const updateAccess = useMutation({
+    mutationFn: () =>
+      queueableRequest(
+        homeId,
+        `/api/homes/${homeId}/documents/${accessDocument!.id}/access`,
+        {
+          method: "PUT",
+          body: JSON.stringify({
+            isPrivate: accessPrivate,
+            allowedUserIds: accessUserIds,
+          }),
+        },
+      ),
+    onSuccess: () => {
+      setAccessDocument(undefined);
+      refresh();
+    },
+    onError: (error) =>
+      Alert.alert("No se pudieron actualizar los permisos", messageFrom(error)),
+  });
+  const remove = useMutation({
+    mutationFn: (id: string) =>
+      request(`/api/homes/${homeId}/documents/${id}`, { method: "DELETE" }),
+    onSuccess: refresh,
+    onError: (error) => Alert.alert("No se pudo eliminar", messageFrom(error)),
+  });
+  const toggle = (
+    ids: string[],
+    setIds: (value: string[]) => void,
+    id: string,
+  ) => setIds(ids.includes(id) ? ids.filter((x) => x !== id) : [...ids, id]);
+  const pick = async () => {
+    try {
+      const result = await DocumentPicker.getDocumentAsync({
+        type: attachmentTypes,
+        copyToCacheDirectory: true,
+        multiple: false,
+      });
+      if (result.canceled) return;
+      const asset = result.assets[0];
+      if ((asset.size ?? 0) > 20 * 1024 * 1024) {
+        Alert.alert(
+          "Documento demasiado grande",
+          "El tamaño máximo permitido es 20 MB.",
+        );
+        return;
+      }
+      setPickedFile(asset);
+      if (!title.trim()) setTitle(asset.name.replace(/\.[^.]+$/, ""));
+    } catch (error) {
+      Alert.alert("No se pudo seleccionar", messageFrom(error));
+    }
+  };
+  const openAccess = (document: SharedDocument) => {
+    setAccessDocument(document);
+    setAccessPrivate(document.isPrivate);
+    setAccessUserIds(document.allowedUserIds);
+  };
+  const confirmDelete = (document: SharedDocument) =>
+    Alert.alert("Eliminar documento", `¿Quieres eliminar ${document.title}?`, [
+      { text: "Cancelar", style: "cancel" },
+      {
+        text: "Eliminar",
+        style: "destructive",
+        onPress: () => remove.mutate(document.id),
+      },
+    ]);
+  const openDocument = (document: SharedDocument) =>
+    openStoredFile(document).catch((error) =>
+      Alert.alert("No se pudo abrir", messageFrom(error)),
+    );
+  return (
+    <View style={{ flex: 1 }}>
+      <View style={styles.secondaryHeader}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Volver"
+          style={styles.backButton}
+          onPress={onClose}
+        >
+          <Text style={styles.backButtonText}>‹ Volver</Text>
+        </Pressable>
+        <View>
+          <Text style={styles.eyebrow}>ARCHIVO DEL HOGAR</Text>
+          <Text style={styles.modalTitle}>Documentos</Text>
+        </View>
+      </View>
+      <Pressable
+        style={styles.createButton}
+        onPress={() => setCreateOpen(true)}
+      >
+        <Text style={styles.createButtonPlus}>＋</Text>
+        <Text style={styles.createButtonText}>Añadir documento</Text>
+      </Pressable>
+      {documents.isLoading ? (
+        <ActivityIndicator />
+      ) : (
+        <ScrollView contentContainerStyle={{ gap: 12, paddingBottom: 40 }}>
+          {documents.data?.length ? (
+            documents.data.map((document) => (
+              <View key={document.id} style={styles.card}>
+                <View style={styles.inventoryHeader}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.cardTitle}>{document.title}</Text>
+                    <Text style={styles.muted}>
+                      {new Date(document.createdAt).toLocaleDateString("es-ES")}{" "}
+                      · {formatFileSize(document.size)}
+                    </Text>
+                  </View>
+                  <View
+                    style={[
+                      styles.issueBadge,
+                      !document.isPrivate && styles.resolvedBadge,
+                    ]}
+                  >
+                    <Text style={styles.issueBadgeText}>
+                      {document.isPrivate ? "Privado" : "Hogar"}
+                    </Text>
+                  </View>
+                </View>
+                {document.description && (
+                  <Text style={styles.issueDescription}>
+                    {document.description}
+                  </Text>
+                )}
+                <Pressable
+                  style={styles.documentFile}
+                  onPress={() => openDocument(document)}
+                >
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.attachmentName} numberOfLines={1}>
+                      {document.originalFileName}
+                    </Text>
+                    <Text style={styles.attachmentMeta}>Abrir o descargar</Text>
+                  </View>
+                  <Text style={styles.documentOpen}>›</Text>
+                </Pressable>
+                {document.isPrivate && (
+                  <Text style={styles.documentAccess}>
+                    {document.allowedUserIds.length
+                      ? `Compartido con ${document.allowedUserIds
+                          .map(
+                            (id) =>
+                              members.find((member) => member.userId === id)
+                                ?.name,
+                          )
+                          .filter(Boolean)
+                          .join(", ")}`
+                      : "Solo el propietario"}
+                  </Text>
+                )}
+                {document.canManage && (
+                  <View style={styles.documentActions}>
+                    <Pressable
+                      style={styles.statusChip}
+                      onPress={() => openAccess(document)}
+                    >
+                      <Text style={styles.statusText}>Permisos</Text>
+                    </Pressable>
+                    <Pressable
+                      style={styles.deleteDocumentButton}
+                      onPress={() => confirmDelete(document)}
+                    >
+                      <Text style={styles.deleteDocumentText}>Eliminar</Text>
+                    </Pressable>
+                  </View>
+                )}
+              </View>
+            ))
+          ) : (
+            <View style={styles.empty}>
+              <Text style={styles.cardTitle}>Sin documentos</Text>
+              <Text style={styles.muted}>
+                Guarda contratos, manuales o facturas para compartirlos de forma
+                segura.
+              </Text>
+            </View>
+          )}
+        </ScrollView>
+      )}
+      <Modal
+        visible={createOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={resetCreate}
+      >
+        <View style={styles.modalBackdrop}>
+          <ScrollView contentContainerStyle={styles.modalScroll}>
+            <View style={styles.modalCard}>
+              <View style={styles.modalHeader}>
+                <View>
+                  <Text style={styles.eyebrow}>NUEVO</Text>
+                  <Text style={styles.modalTitle}>Documento compartido</Text>
+                </View>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Cerrar modal"
+                  style={styles.closeButton}
+                  onPress={resetCreate}
+                >
+                  <Text style={styles.closeButtonText}>×</Text>
+                </Pressable>
+              </View>
+              <Text style={styles.fieldLabel}>Título</Text>
+              <TextInput
+                style={styles.input}
+                placeholder="Ej. Seguro del hogar"
+                value={title}
+                maxLength={120}
+                onChangeText={setTitle}
+              />
+              <Text style={styles.fieldLabel}>Descripción</Text>
+              <TextInput
+                style={styles.input}
+                placeholder="Información opcional"
+                value={description}
+                maxLength={1000}
+                onChangeText={setDescription}
+              />
+              <PrivacySelector
+                isPrivate={isPrivate}
+                allowedUserIds={allowedUserIds}
+                members={members}
+                onPrivate={setIsPrivate}
+                onToggle={(id) => toggle(allowedUserIds, setAllowedUserIds, id)}
+              />
+              <Text style={styles.fieldLabel}>Archivo</Text>
+              <Pressable style={styles.filePickerButton} onPress={pick}>
+                <Text style={styles.filePickerText}>
+                  {pickedFile ? "Cambiar archivo" : "Seleccionar archivo"}
+                </Text>
+              </Pressable>
+              {pickedFile && (
+                <View style={styles.selectedFile}>
+                  <Text style={styles.attachmentName} numberOfLines={2}>
+                    {pickedFile.name}
+                  </Text>
+                  <Text style={styles.attachmentMeta}>
+                    {formatFileSize(pickedFile.size ?? 0)} · Máximo 20 MB
+                  </Text>
+                </View>
+              )}
+              <View style={styles.modalActions}>
+                <Pressable
+                  style={styles.secondaryButton}
+                  disabled={create.isPending}
+                  onPress={resetCreate}
+                >
+                  <Text style={styles.secondaryButtonText}>Cancelar</Text>
+                </Pressable>
+                <Pressable
+                  style={[
+                    styles.button,
+                    (!title.trim() || !pickedFile || create.isPending) &&
+                      styles.disabledButton,
+                  ]}
+                  disabled={!title.trim() || !pickedFile || create.isPending}
+                  onPress={() => create.mutate()}
+                >
+                  <Text style={styles.buttonText}>
+                    {create.isPending ? "Guardando…" : "Guardar"}
+                  </Text>
+                </Pressable>
+              </View>
+            </View>
+          </ScrollView>
+        </View>
+      </Modal>
+      <Modal
+        visible={!!accessDocument}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setAccessDocument(undefined)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalCard}>
+            <View style={styles.modalHeader}>
+              <View>
+                <Text style={styles.eyebrow}>ACCESO</Text>
+                <Text style={styles.modalTitle}>Permisos</Text>
+              </View>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Cerrar modal"
+                style={styles.closeButton}
+                onPress={() => setAccessDocument(undefined)}
+              >
+                <Text style={styles.closeButtonText}>×</Text>
+              </Pressable>
+            </View>
+            <Text style={styles.muted}>{accessDocument?.title}</Text>
+            <PrivacySelector
+              isPrivate={accessPrivate}
+              allowedUserIds={accessUserIds}
+              members={members}
+              onPrivate={setAccessPrivate}
+              onToggle={(id) => toggle(accessUserIds, setAccessUserIds, id)}
+            />
+            <View style={styles.modalActions}>
+              <Pressable
+                style={styles.secondaryButton}
+                onPress={() => setAccessDocument(undefined)}
+              >
+                <Text style={styles.secondaryButtonText}>Cancelar</Text>
+              </Pressable>
+              <Pressable
+                style={[
+                  styles.button,
+                  updateAccess.isPending && styles.disabledButton,
+                ]}
+                disabled={updateAccess.isPending}
+                onPress={() => updateAccess.mutate()}
+              >
+                <Text style={styles.buttonText}>
+                  {updateAccess.isPending ? "Guardando…" : "Guardar permisos"}
+                </Text>
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      </Modal>
+    </View>
+  );
+}
+
+function CreateResourceModal({
+  visible,
+  kind,
+  title,
+  date,
+  assignee,
+  reminderMinutes,
+  members,
+  isSaving,
+  onTitle,
+  onDate,
+  onAssignee,
+  onReminder,
+  onClose,
+  onSave,
+}: {
+  visible: boolean;
+  kind: Kind;
+  title: string;
+  date: string;
+  assignee?: string;
+  reminderMinutes: string;
+  members: Member[];
+  isSaving: boolean;
+  onTitle: (value: string) => void;
+  onDate: (value: string) => void;
+  onAssignee: (value?: string) => void;
+  onReminder: (value: string) => void;
+  onClose: () => void;
+  onSave: () => void;
+}) {
+  const needsDate = kind === "tasks" || kind === "events" || kind === "meals";
+  return (
+    <Modal
+      visible={visible}
+      transparent
+      animationType="fade"
+      onRequestClose={onClose}
+    >
+      <View style={styles.modalBackdrop}>
+        <View style={styles.modalCard}>
+          <View style={styles.modalHeader}>
+            <View>
+              <Text style={styles.eyebrow}>NUEVO</Text>
+              <Text style={styles.modalTitle}>{createLabels[kind]}</Text>
+            </View>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Cerrar modal"
+              style={styles.closeButton}
+              onPress={onClose}
+            >
+              <Text style={styles.closeButtonText}>×</Text>
+            </Pressable>
+          </View>
+          <Text style={styles.fieldLabel}>
+            {kind === "products"
+              ? "Nombre del producto"
+              : kind === "shopping-lists"
+                ? "Nombre de la lista"
+                : "Título"}
+          </Text>
+          <TextInput
+            autoFocus
+            style={styles.input}
+            placeholder={createPlaceholders[kind]}
+            value={title}
+            onChangeText={onTitle}
+          />
+          {needsDate && (
+            <>
+              <Text style={styles.fieldLabel}>Fecha</Text>
+              <TextInput
+                style={styles.input}
+                placeholder="AAAA-MM-DD"
+                value={date}
+                onChangeText={onDate}
+              />
+            </>
+          )}
+          {(kind === "tasks" || kind === "events") && (
+            <>
+              <Text style={styles.fieldLabel}>Recordatorio</Text>
+              <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+                {[
+                  ["none", "Sin aviso"],
+                  ["10", "10 min antes"],
+                  ["30", "30 min antes"],
+                  ["60", "1 h antes"],
+                  ["1440", "1 día antes"],
+                ].map(([value, label]) => (
+                  <Pressable
+                    key={value}
+                    style={[
+                      styles.memberChip,
+                      reminderMinutes === value && styles.memberChipActive,
+                    ]}
+                    onPress={() => onReminder(value)}
+                  >
+                    <Text>{label}</Text>
+                  </Pressable>
+                ))}
+              </ScrollView>
+            </>
+          )}
+          {kind === "tasks" && (
+            <>
+              <Text style={styles.fieldLabel}>Responsable</Text>
+              <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+                <Pressable
+                  style={[
+                    styles.memberChip,
+                    !assignee && styles.memberChipActive,
+                  ]}
+                  onPress={() => onAssignee(undefined)}
+                >
+                  <Text>Sin asignar</Text>
+                </Pressable>
+                {members.map((member) => (
+                  <Pressable
+                    key={member.userId}
+                    style={[
+                      styles.memberChip,
+                      assignee === member.userId && styles.memberChipActive,
+                    ]}
+                    onPress={() => onAssignee(member.userId)}
+                  >
+                    <Text>{member.name}</Text>
+                  </Pressable>
+                ))}
+              </ScrollView>
+            </>
+          )}
+          <View style={styles.modalActions}>
+            <Pressable style={styles.secondaryButton} onPress={onClose}>
+              <Text style={styles.secondaryButtonText}>Cancelar</Text>
+            </Pressable>
+            <Pressable
+              style={[
+                styles.button,
+                (!title.trim() || isSaving) && styles.disabledButton,
+              ]}
+              disabled={!title.trim() || isSaving}
+              onPress={onSave}
+            >
+              <Text style={styles.buttonText}>
+                {isSaving ? "Guardando…" : "Crear"}
+              </Text>
+            </Pressable>
+          </View>
+        </View>
+      </View>
+    </Modal>
+  );
+}
+const createLabels: Record<Kind, string> = {
+  tasks: "Crear tarea",
+  events: "Crear evento",
+  meals: "Planificar comida",
+  products: "Añadir producto",
+  "shopping-lists": "Crear lista",
+};
+const createPlaceholders: Record<Kind, string> = {
+  tasks: "Ej. Limpiar el baño",
+  events: "Ej. Cita médica",
+  meals: "Ej. Lentejas",
+  products: "Ej. Detergente",
+  "shopping-lists": "Ej. Compra semanal",
+};
+
+function SettingsPanel({
+  onClose,
+  onDeleted,
+}: {
+  onClose: () => void;
+  onDeleted: () => void;
+}) {
+  const [nameOverride, setNameOverride] = useState<string>();
+  const [emailOverride, setEmailOverride] = useState<string>();
+  const [profilePassword, setProfilePassword] = useState("");
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [repeatPassword, setRepeatPassword] = useState("");
+  const [deletePassword, setDeletePassword] = useState("");
+  const [confirmation, setConfirmation] = useState("");
+  const requiredConfirmation = "ELIMINAR MI CUENTA";
+  const profile = useQuery<{ id: string; name: string; email: string }>({
+    queryKey: ["account"],
+    queryFn: () => request("/api/account"),
+  });
+  const name = nameOverride ?? profile.data?.name ?? "";
+  const email = emailOverride ?? profile.data?.email ?? "";
+  const profileUpdate = useMutation({
+    mutationFn: () =>
+      request("/api/account", {
+        method: "PUT",
+        body: JSON.stringify({
+          name,
+          email,
+          currentPassword: profilePassword,
+        }),
+      }),
+    onSuccess: (updatedProfile) => {
+      setNameOverride(updatedProfile.name);
+      setEmailOverride(updatedProfile.email);
+      setProfilePassword("");
+      profile.refetch();
+      Alert.alert("Perfil actualizado", "Tus datos se han guardado.");
+    },
+    onError: (error) =>
+      Alert.alert("No se pudo actualizar el perfil", messageFrom(error)),
+  });
+  const passwordUpdate = useMutation({
+    mutationFn: () =>
+      request("/api/account/password", {
+        method: "PUT",
+        body: JSON.stringify({ currentPassword, newPassword }),
+      }),
+    onSuccess: async () => {
+      await clearAuthSession();
+      await sessionStorage.remove("activeHomeId");
+      await offlineQueue.clear();
+      Alert.alert(
+        "Contraseña actualizada",
+        "Se han cerrado todas las sesiones. Vuelve a iniciar sesión.",
+      );
+      onDeleted();
+    },
+    onError: (error) =>
+      Alert.alert("No se pudo cambiar la contraseña", messageFrom(error)),
+  });
+  const deletion = useMutation({
+    mutationFn: () =>
+      request("/api/account", {
+        method: "DELETE",
+        body: JSON.stringify({ password: deletePassword, confirmation }),
+      }),
+    onSuccess: async () => {
+      await clearAuthSession();
+      await sessionStorage.remove("activeHomeId");
+      await offlineQueue.clear();
+      onDeleted();
+    },
+    onError: (error) =>
+      Alert.alert("No se pudo eliminar la cuenta", messageFrom(error)),
+  });
+  const canUpdateProfile =
+    name.trim().length > 0 && email.trim().length > 0 && profilePassword.length > 0;
+  const canUpdatePassword =
+    currentPassword.length > 0 &&
+    newPassword.length >= 10 &&
+    newPassword === repeatPassword;
+  const canDelete =
+    deletePassword.length > 0 && confirmation.trim() === requiredConfirmation;
+
+  return (
+    <ScrollView contentContainerStyle={styles.settingsContent}>
+      <View style={styles.secondaryHeader}>
+        <AccessibleButton
+          label="Volver"
+          style={styles.backButton}
+          textStyle={styles.backButtonText}
+          onPress={onClose}
+        />
+        <View>
+          <Text style={styles.eyebrow}>CUENTA</Text>
+          <Text style={styles.sectionTitle} accessibilityRole="header">
+            Privacidad y cuenta
+          </Text>
+        </View>
+      </View>
+      <View style={styles.card}>
+        <Text style={styles.cardTitle}>Mis datos</Text>
+        {profile.isLoading ? (
+          <ActivityIndicator />
+        ) : (
+          <>
+            <Text style={styles.fieldLabel}>Nombre</Text>
+            <TextInput
+              style={styles.input}
+              accessibilityLabel="Nombre del perfil"
+              value={name}
+              onChangeText={setNameOverride}
+            />
+            <Text style={styles.fieldLabel}>Correo electrónico</Text>
+            <TextInput
+              style={styles.input}
+              accessibilityLabel="Correo electrónico del perfil"
+              autoCapitalize="none"
+              keyboardType="email-address"
+              value={email}
+              onChangeText={setEmailOverride}
+            />
+            <Text style={styles.fieldLabel}>Contraseña actual</Text>
+            <TextInput
+              style={styles.input}
+              accessibilityLabel="Contraseña para guardar el perfil"
+              placeholder="Confirma tu contraseña"
+              secureTextEntry
+              value={profilePassword}
+              onChangeText={setProfilePassword}
+            />
+            <AccessibleButton
+              label="Guardar perfil"
+              busy={profileUpdate.isPending}
+              disabled={!canUpdateProfile}
+              style={styles.button}
+              textStyle={styles.buttonText}
+              onPress={() => profileUpdate.mutate()}
+            />
+          </>
+        )}
+      </View>
+      <View style={styles.card}>
+        <Text style={styles.cardTitle}>Cambiar contraseña</Text>
+        <Text style={styles.muted}>
+          Al cambiarla se cerrarán todas las sesiones por seguridad.
+        </Text>
+        <Text style={styles.fieldLabel}>Contraseña actual</Text>
+        <TextInput
+          style={styles.input}
+          accessibilityLabel="Contraseña actual para cambiarla"
+          secureTextEntry
+          value={currentPassword}
+          onChangeText={setCurrentPassword}
+        />
+        <Text style={styles.fieldLabel}>Nueva contraseña</Text>
+        <TextInput
+          style={styles.input}
+          accessibilityLabel="Nueva contraseña"
+          secureTextEntry
+          value={newPassword}
+          onChangeText={setNewPassword}
+        />
+        <Text style={styles.fieldLabel}>Repite la nueva contraseña</Text>
+        <TextInput
+          style={styles.input}
+          accessibilityLabel="Repetir nueva contraseña"
+          secureTextEntry
+          value={repeatPassword}
+          onChangeText={setRepeatPassword}
+        />
+        <AccessibleButton
+          label="Cambiar contraseña"
+          busy={passwordUpdate.isPending}
+          disabled={!canUpdatePassword}
+          style={styles.button}
+          textStyle={styles.buttonText}
+          onPress={() => passwordUpdate.mutate()}
+        />
+      </View>
+      <View style={styles.card}>
+        <Text style={styles.cardTitle}>Eliminar mi cuenta</Text>
+        <Text style={styles.dangerHelp}>
+          La eliminación es permanente. Se borrarán tu perfil, sesiones,
+          recordatorios y dispositivos. Los hogares donde seas la única persona
+          y sus archivos se eliminarán. En hogares compartidos se conservará la
+          información común y otra persona pasará a ser administradora.
+        </Text>
+        <Text style={styles.fieldLabel}>Contraseña actual</Text>
+        <TextInput
+          style={styles.input}
+          accessibilityLabel="Contraseña actual para eliminar la cuenta"
+          placeholder="Contraseña"
+          secureTextEntry
+          value={deletePassword}
+          onChangeText={setDeletePassword}
+        />
+        <Text style={styles.fieldLabel}>
+          Escribe {requiredConfirmation}
+        </Text>
+        <TextInput
+          style={styles.input}
+          accessibilityLabel="Confirmación para eliminar la cuenta"
+          placeholder={requiredConfirmation}
+          autoCapitalize="characters"
+          value={confirmation}
+          onChangeText={setConfirmation}
+        />
+        <AccessibleButton
+          label="Eliminar mi cuenta definitivamente"
+          busy={deletion.isPending}
+          disabled={!canDelete}
+          style={styles.dangerButton}
+          textStyle={styles.dangerButtonText}
+          onPress={() =>
+            Alert.alert(
+              "Eliminar cuenta definitivamente",
+              "Esta acción no se puede deshacer.",
+              [
+                { text: "Cancelar", style: "cancel" },
+                {
+                  text: "Eliminar",
+                  style: "destructive",
+                  onPress: () => deletion.mutate(),
+                },
+              ],
+            )
+          }
+        />
+      </View>
+    </ScrollView>
+  );
+}
+
+function MembersPanel({
+  home,
+  members,
+  onClose,
+}: {
+  home: Home;
+  members: Member[];
+  onClose: () => void;
+}) {
+  const qc = useQueryClient();
+  const currentMember = members.find((member) => member.isCurrentUser);
+  const canManage = currentMember?.role === "Admin";
+  const adminCount = members.filter((member) => member.role === "Admin").length;
+  const [inviteEmail, setInviteEmail] = useState("");
+  const [createdInvitation, setCreatedInvitation] =
+    useState<HomeInvitation>();
+  const invitation = useMutation({
+    mutationFn: () =>
+      request(`/api/homes/${home.id}/invitations`, {
+        method: "POST",
+        body: JSON.stringify({ email: inviteEmail }),
+      }),
+    onSuccess: (result: HomeInvitation) => {
+      setCreatedInvitation(result);
+      setInviteEmail("");
+    },
+    onError: (error) =>
+      Alert.alert("No se pudo crear la invitación", messageFrom(error)),
+  });
+  const roleUpdate = useMutation({
+    mutationFn: ({ memberId, role }: { memberId: string; role: string }) =>
+      request(`/api/homes/${home.id}/members/${memberId}/role`, {
+        method: "PUT",
+        body: JSON.stringify({ role }),
+      }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["members", home.id] });
+      qc.invalidateQueries({ queryKey: ["homes"] });
+    },
+    onError: (error) =>
+      Alert.alert("No se pudo cambiar el rol", messageFrom(error)),
+  });
+  const removal = useMutation({
+    mutationFn: (memberId: string) =>
+      request(`/api/homes/${home.id}/members/${memberId}`, {
+        method: "DELETE",
+      }),
+    onSuccess: (_, memberId) => {
+      qc.invalidateQueries({ queryKey: ["members", home.id] });
+      qc.invalidateQueries({ queryKey: ["homes"] });
+      if (memberId === currentMember?.userId) onClose();
+    },
+    onError: (error) =>
+      Alert.alert("No se pudo retirar al miembro", messageFrom(error)),
+  });
+
+  return (
+    <ScrollView contentContainerStyle={styles.settingsContent}>
+      <View style={styles.secondaryHeader}>
+        <AccessibleButton
+          label="Volver"
+          style={styles.backButton}
+          textStyle={styles.backButtonText}
+          onPress={onClose}
+        />
+        <View>
+          <Text style={styles.eyebrow}>HOGAR</Text>
+          <Text style={styles.sectionTitle} accessibilityRole="header">
+            Miembros y roles
+          </Text>
+        </View>
+      </View>
+      {!canManage && (
+        <View style={styles.noticeCard}>
+          <Text style={styles.muted}>
+            Solo las personas administradoras pueden cambiar roles o retirar
+            miembros.
+          </Text>
+        </View>
+      )}
+      {canManage && (
+        <View style={styles.card}>
+          <Text style={styles.cardTitle}>Invitar a una persona</Text>
+          <Text style={styles.muted}>
+            El enlace caduca en siete días y solo funciona para el correo
+            indicado.
+          </Text>
+          <TextInput
+            style={styles.input}
+            accessibilityLabel="Correo de la persona invitada"
+            placeholder="persona@ejemplo.com"
+            keyboardType="email-address"
+            autoCapitalize="none"
+            value={inviteEmail}
+            onChangeText={setInviteEmail}
+          />
+          <AccessibleButton
+            label="Crear invitación"
+            busy={invitation.isPending}
+            disabled={!inviteEmail.trim()}
+            style={styles.button}
+            textStyle={styles.buttonText}
+            onPress={() => invitation.mutate()}
+          />
+          {createdInvitation && (
+            <View style={styles.invitationResult}>
+              <Text style={styles.fieldLabel}>Enlace de invitación</Text>
+              <Text
+                selectable
+                accessibilityLabel="Enlace de invitación creado"
+                style={styles.invitationLink}
+              >
+                {createdInvitation.inviteUrl}
+              </Text>
+              <AccessibleButton
+                label="Compartir invitación"
+                style={styles.secondaryButton}
+                textStyle={styles.secondaryButtonText}
+                onPress={() =>
+                  void Share.share({
+                    title: "Invitación a Home Manager",
+                    message: `Te han invitado a un hogar en Home Manager: ${createdInvitation.inviteUrl}`,
+                  }).catch(() =>
+                    Alert.alert(
+                      "No se pudo compartir",
+                      "Mantén pulsado el enlace para copiarlo.",
+                    ),
+                  )
+                }
+              />
+            </View>
+          )}
+        </View>
+      )}
+      {members.map((member) => {
+        const protectsLastAdmin = member.role === "Admin" && adminCount === 1;
+        return (
+          <View key={member.userId} style={styles.card}>
+            <View style={styles.memberHeader}>
+              <View style={styles.memberIdentity}>
+                <Text style={styles.cardTitle}>
+                  {member.name}{member.isCurrentUser ? " (tú)" : ""}
+                </Text>
+                <Text style={styles.muted}>{member.email}</Text>
+              </View>
+              <View style={styles.roleBadge}>
+                <Text style={styles.roleBadgeText}>
+                  {member.role === "Admin" ? "Admin" : "Miembro"}
+                </Text>
+              </View>
+            </View>
+            {canManage && (
+              <View style={styles.memberActions}>
+                <AccessibleButton
+                  label={
+                    member.role === "Admin"
+                      ? `Hacer miembro a ${member.name}`
+                      : `Hacer administrador a ${member.name}`
+                  }
+                  busy={roleUpdate.isPending}
+                  disabled={protectsLastAdmin}
+                  style={styles.secondaryButton}
+                  textStyle={styles.secondaryButtonText}
+                  onPress={() =>
+                    roleUpdate.mutate({
+                      memberId: member.userId,
+                      role: member.role === "Admin" ? "Member" : "Admin",
+                    })
+                  }
+                />
+                <AccessibleButton
+                  label={
+                    member.isCurrentUser
+                      ? "Salir de este hogar"
+                      : `Expulsar a ${member.name}`
+                  }
+                  busy={removal.isPending}
+                  disabled={protectsLastAdmin}
+                  style={styles.memberRemoveButton}
+                  textStyle={styles.memberRemoveText}
+                  onPress={() =>
+                    Alert.alert(
+                      member.isCurrentUser
+                        ? "Salir del hogar"
+                        : "Retirar miembro",
+                      member.isCurrentUser
+                        ? "Dejarás de acceder a los datos compartidos de este hogar."
+                        : `${member.name} dejará de acceder a este hogar.`,
+                      [
+                        { text: "Cancelar", style: "cancel" },
+                        {
+                          text: member.isCurrentUser ? "Salir" : "Retirar",
+                          style: "destructive",
+                          onPress: () => removal.mutate(member.userId),
+                        },
+                      ],
+                    )
+                  }
+                />
+              </View>
+            )}
+            {protectsLastAdmin && canManage && (
+              <Text style={styles.muted}>
+                Promociona primero a otra persona administradora.
+              </Text>
+            )}
+          </View>
+        );
+      })}
+    </ScrollView>
+  );
+}
+
+function JoinInvitationModal({
+  visible,
+  token,
+  isJoining,
+  onToken,
+  onClose,
+  onJoin,
+}: {
+  visible: boolean;
+  token: string;
+  isJoining: boolean;
+  onToken: (value: string) => void;
+  onClose: () => void;
+  onJoin: () => void;
+}) {
+  return (
+    <Modal
+      visible={visible}
+      transparent
+      animationType="fade"
+      onRequestClose={onClose}
+    >
+      <View style={styles.modalBackdrop}>
+        <View style={styles.modalCard}>
+          <View style={styles.modalHeader}>
+            <Text style={styles.modalTitle} accessibilityRole="header">
+              Unirse a un hogar
+            </Text>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Cerrar invitación"
+              style={styles.closeButton}
+              onPress={onClose}
+            >
+              <Text style={styles.closeButtonText}>×</Text>
+            </Pressable>
+          </View>
+          <Text style={styles.muted}>
+            Abre el enlace recibido o pega aquí su token de invitación.
+          </Text>
+          <TextInput
+            style={styles.input}
+            accessibilityLabel="Token de invitación"
+            placeholder="Token"
+            autoCapitalize="none"
+            value={token}
+            onChangeText={onToken}
+          />
+          <AccessibleButton
+            label="Aceptar invitación"
+            busy={isJoining}
+            disabled={!token.trim()}
+            style={styles.button}
+            textStyle={styles.buttonText}
+            onPress={onJoin}
+          />
+        </View>
+      </View>
+    </Modal>
+  );
+}
+
+function HomeApp({ onLogout }: { onLogout: () => void }) {
+  const qc = useQueryClient();
+  const { width, fontScale } = useWindowDimensions();
+  const wideLayout = width >= 720;
+  const compactHeader = width < 380 || fontScale > 1.2;
+  const offlineCount = useOfflineQueue(qc);
+  const homes = useQuery<Home[]>({
+    queryKey: ["homes"],
+    queryFn: () => request("/api/homes"),
+  });
+  const [activeHomeId, setActiveHomeId] = useState<string>();
+  const [homeSelectionReady, setHomeSelectionReady] = useState(false);
+  useEffect(() => {
+    let active = true;
+    void sessionStorage.get("activeHomeId").then((storedHomeId) => {
+      if (!active) return;
+      setActiveHomeId(storedHomeId ?? undefined);
+      setHomeSelectionReady(true);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+  const home = homeSelectionReady
+    ? (homes.data?.find((candidate) => candidate.id === activeHomeId) ??
+      homes.data?.[0])
+    : undefined;
+  const realtimeStatus = useHomeRealtime(home?.id, qc);
+  const [homeName, setHomeName] = useState("");
+  const [tab, setTab] = useState<Kind>("tasks");
+  const [title, setTitle] = useState("");
+  const [assignee, setAssignee] = useState<string>();
+  const [reminderMinutes, setReminderMinutes] = useState("none");
+  const [createOpen, setCreateOpen] = useState(false);
+  const [showIssues, setShowIssues] = useState(false);
+  const [showDocuments, setShowDocuments] = useState(false);
+  const [showAlerts, setShowAlerts] = useState(false);
+  const [showReminders, setShowReminders] = useState(false);
+  const [showSettings, setShowSettings] = useState(false);
+  const [showMembers, setShowMembers] = useState(false);
+  const [homeCreateOpen, setHomeCreateOpen] = useState(false);
+  const [joinInvitationOpen, setJoinInvitationOpen] = useState(false);
+  const [invitationToken, setInvitationToken] = useState("");
+  const [scheduledDate, setScheduledDate] = useState(toDateKey(new Date()));
+  useEffect(() => {
+    let active = true;
+    const openInvitation = (url: string | null) => {
+      if (!active || !url) return;
+      const token = getInvitationToken(url);
+      if (token) {
+        setInvitationToken(token);
+        setJoinInvitationOpen(true);
+      }
+    };
+    void Linking.getInitialURL().then(openInvitation);
+    const subscription = Linking.addEventListener("url", ({ url }) =>
+      openInvitation(url),
+    );
+    return () => {
+      active = false;
+      subscription.remove();
+    };
+  }, []);
+  const createHome = useMutation({
+    mutationFn: () =>
+      request("/api/homes", {
+        method: "POST",
+        body: JSON.stringify({ name: homeName, timeZone: "Europe/Madrid" }),
+      }),
+    onSuccess: (createdHome: Home) => {
+      setHomeName("");
+      setActiveHomeId(createdHome.id);
+      void sessionStorage.set("activeHomeId", createdHome.id);
+      setHomeCreateOpen(false);
+      qc.invalidateQueries({ queryKey: ["homes"] });
+    },
+  });
+  const acceptInvitation = useMutation({
+    mutationFn: () =>
+      request(
+        `/api/invitations/${encodeURIComponent(invitationToken.trim())}/accept`,
+        { method: "POST" },
+      ),
+    onSuccess: async (result: { homeId: string }) => {
+      setActiveHomeId(result.homeId);
+      await sessionStorage.set("activeHomeId", result.homeId);
+      setInvitationToken("");
+      setJoinInvitationOpen(false);
+      await qc.invalidateQueries({ queryKey: ["homes"] });
+    },
+    onError: (error) =>
+      Alert.alert("No se pudo aceptar la invitación", messageFrom(error)),
+  });
+  const selectHome = (homeId: string) => {
+    setActiveHomeId(homeId);
+    void sessionStorage.set("activeHomeId", homeId);
+    setCreateOpen(false);
+    setShowIssues(false);
+    setShowDocuments(false);
+    setShowAlerts(false);
+    setShowReminders(false);
+    setShowMembers(false);
+    setAssignee(undefined);
+  };
+  const items = useQuery<any[]>({
+    queryKey: [tab, home?.id],
+    enabled: !!home,
+    queryFn: () => request(`/api/homes/${home!.id}/${tab}`),
+  });
+  const members = useQuery<Member[]>({
+    queryKey: ["members", home?.id],
+    enabled: !!home,
+    queryFn: () => request(`/api/homes/${home!.id}/members`),
+  });
+  const agendaTasks = useQuery<CalendarItem[]>({
+    queryKey: ["agenda-tasks", home?.id],
+    enabled: !!home && tab === "events",
+    queryFn: () => request(`/api/homes/${home!.id}/tasks`),
+  });
+  const alertSummary = useQuery<HomeAlerts>({
+    queryKey: ["alerts", home?.id],
+    enabled: !!home,
+    queryFn: () => request(`/api/homes/${home!.id}/alerts`),
+  });
+  const reminderSummary = useQuery<ReminderItem[]>({
+    queryKey: ["reminders", home?.id],
+    enabled: !!home,
+    queryFn: () => request(`/api/homes/${home!.id}/reminders`),
+  });
+  const add = useMutation({
+    mutationFn: async () => {
+      const scheduled = new Date(`${scheduledDate}T12:00:00`);
+      const bodies: Record<Kind, object> = {
+        tasks: {
+          title,
+          priority: "Normal",
+          dueAt: scheduled.toISOString(),
+          assignedUserId: assignee,
+          checklist: [],
+        },
+        events: { title, startsAt: scheduled.toISOString() },
+        meals: { title, mealType: "Cena", plannedFor: scheduledDate },
+        products: {
+          name: title,
+          quantity: 1,
+          unit: "unidad",
+          minimumQuantity: 1,
+        },
+        "shopping-lists": { name: title },
+      };
+      const resource = await request(`/api/homes/${home!.id}/${tab}`, {
+        method: "POST",
+        body: JSON.stringify(bodies[tab]),
+      });
+      if ((tab === "tasks" || tab === "events") && reminderMinutes !== "none") {
+        const reminderAt = new Date(
+          scheduled.getTime() - Number(reminderMinutes) * 60000,
+        );
+        if (reminderAt.getTime() > Date.now()) {
+          try {
+            const reminder = (await request(
+              `/api/homes/${home!.id}/reminders`,
+              {
+                method: "POST",
+                body: JSON.stringify({
+                  targetType: tab === "tasks" ? "Task" : "Event",
+                  targetId: resource.id,
+                  scheduledAt: reminderAt.toISOString(),
+                  idempotencyKey: `reminder-${Date.now()}-${Math.random()}`,
+                }),
+              },
+            )) as ReminderItem;
+            const mode = await configureNotifications();
+            if (mode === "local")
+              await scheduleLocalReminder(
+                `${tab === "tasks" ? "Tarea" : "Evento"}: ${title}`,
+                reminderAt,
+                reminder.id,
+              );
+          } catch (error) {
+            Alert.alert("Elemento creado sin aviso", messageFrom(error));
+          }
+        } else
+          Alert.alert(
+            "Elemento creado sin aviso",
+            "La hora del recordatorio ya ha pasado.",
+          );
+      }
+      return resource;
+    },
+    onSuccess: () => {
+      setTitle("");
+      setAssignee(undefined);
+      setReminderMinutes("none");
+      setCreateOpen(false);
+      qc.invalidateQueries({ queryKey: [tab, home?.id] });
+      qc.invalidateQueries({ queryKey: ["reminders", home?.id] });
+      if (tab === "tasks")
+        qc.invalidateQueries({ queryKey: ["agenda-tasks", home?.id] });
+      if (tab === "products")
+        qc.invalidateQueries({ queryKey: ["alerts", home?.id] });
+    },
+    onError: (error) => Alert.alert("No se pudo crear", error.message),
+  });
+  if (homes.isLoading || !homeSelectionReady)
+    return <ActivityIndicator style={{ flex: 1 }} />;
+  if (showSettings)
+    return (
+      <SafeAreaView style={[styles.page, wideLayout && styles.pageWide]}>
+        <SettingsPanel
+          onClose={() => setShowSettings(false)}
+          onDeleted={onLogout}
+        />
+      </SafeAreaView>
+    );
+  if (showMembers && home)
+    return (
+      <SafeAreaView style={[styles.page, wideLayout && styles.pageWide]}>
+        <MembersPanel
+          home={home}
+          members={members.data ?? []}
+          onClose={() => setShowMembers(false)}
+        />
+      </SafeAreaView>
+    );
+  if (!homes.data?.length)
+    return (
+      <SafeAreaView style={styles.center}>
+        <Text style={styles.brand} accessibilityRole="header">
+          Crea tu hogar
+        </Text>
+        <TextInput
+          style={styles.input}
+          accessibilityLabel="Nombre del hogar"
+          placeholder="Ej. Casa del Olivo"
+          value={homeName}
+          onChangeText={setHomeName}
+        />
+        <Button label="Crear hogar" onPress={() => createHome.mutate()} />
+        <AccessibleButton
+          label="Tengo una invitación"
+          style={styles.secondaryButton}
+          textStyle={styles.secondaryButtonText}
+          onPress={() => setJoinInvitationOpen(true)}
+        />
+        <AccessibleButton
+          label="Abrir privacidad y cuenta"
+          style={styles.accountLinkButton}
+          textStyle={styles.link}
+          onPress={() => setShowSettings(true)}
+        />
+        <JoinInvitationModal
+          visible={joinInvitationOpen}
+          token={invitationToken}
+          isJoining={acceptInvitation.isPending}
+          onToken={setInvitationToken}
+          onClose={() => setJoinInvitationOpen(false)}
+          onJoin={() => acceptInvitation.mutate()}
+        />
+      </SafeAreaView>
+    );
+  if (!home) return <ActivityIndicator style={{ flex: 1 }} />;
+  if (showIssues)
+    return (
+      <SafeAreaView style={[styles.page, wideLayout && styles.pageWide]}>
+        <IssuesPanel
+          homeId={home.id}
+          members={members.data ?? []}
+          onClose={() => setShowIssues(false)}
+        />
+      </SafeAreaView>
+    );
+  if (showDocuments)
+    return (
+      <SafeAreaView style={[styles.page, wideLayout && styles.pageWide]}>
+        <DocumentsPanel
+          homeId={home.id}
+          members={members.data ?? []}
+          onClose={() => setShowDocuments(false)}
+        />
+      </SafeAreaView>
+    );
+  if (showAlerts)
+    return (
+      <SafeAreaView style={[styles.page, wideLayout && styles.pageWide]}>
+        <AlertsPanel homeId={home.id} onClose={() => setShowAlerts(false)} />
+      </SafeAreaView>
+    );
+  if (showReminders)
+    return (
+      <SafeAreaView style={[styles.page, wideLayout && styles.pageWide]}>
+        <RemindersPanel
+          homeId={home.id}
+          onClose={() => setShowReminders(false)}
+        />
+      </SafeAreaView>
+    );
+  const alertCount =
+    (alertSummary.data?.lowStock.length ?? 0) +
+    (alertSummary.data?.expiring.length ?? 0);
+  const reminderCount =
+    reminderSummary.data?.filter((reminder) => !reminder.sentAt).length ?? 0;
+  return (
+    <SafeAreaView style={[styles.page, wideLayout && styles.pageWide]}>
+      <View style={[styles.header, compactHeader && styles.headerCompact]}>
+        <View>
+          <Text style={styles.eyebrow}>MI HOGAR</Text>
+          <Text style={styles.brand} accessibilityRole="header">
+            {home.name}
+          </Text>
+          <Text style={styles.realtimeStatus} accessibilityLiveRegion="polite">
+            {realtimeStatus === "connected"
+              ? "Sincronización en directo"
+              : realtimeStatus === "reconnecting"
+                ? "Reconectando…"
+                : realtimeStatus === "connecting"
+                  ? "Conectando…"
+                  : "Sin conexión en directo"}
+          </Text>
+          {offlineCount > 0 && (
+            <Text
+              style={styles.offlineQueueStatus}
+              accessibilityLiveRegion="polite"
+            >
+              {offlineCount}{" "}
+              {offlineCount === 1 ? "cambio pendiente" : "cambios pendientes"}
+            </Text>
+          )}
+        </View>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Unirse mediante invitación"
+          style={styles.secondaryAccessButton}
+          onPress={() => setJoinInvitationOpen(true)}
+        >
+          <Text style={styles.secondaryAccessText}>Unirme</Text>
+        </Pressable>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Abrir miembros y roles"
+          style={styles.secondaryAccessButton}
+          onPress={() => setShowMembers(true)}
+        >
+          <Text style={styles.secondaryAccessText}>Miembros</Text>
+        </Pressable>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Cerrar sesión"
+          onPress={async () => {
+            const refreshToken = await sessionStorage.get("refreshToken");
+            try {
+              if (refreshToken)
+                await fetch(`${API}/api/auth/logout`, {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({ refreshToken }),
+                });
+            } finally {
+              await clearAuthSession();
+              await sessionStorage.remove("activeHomeId");
+              await offlineQueue.clear();
+              onLogout();
+            }
+          }}
+        >
+          <Text style={styles.link}>Salir</Text>
+        </Pressable>
+      </View>
+      <HomeSwitcher
+        homes={homes.data}
+        activeHomeId={home.id}
+        onSelect={selectHome}
+        onCreate={() => setHomeCreateOpen(true)}
+      />
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        style={styles.secondaryAccess}
+      >
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Abrir incidencias"
+          style={styles.secondaryAccessButton}
+          onPress={() => setShowIssues(true)}
+        >
+          <Text style={styles.secondaryAccessText}>Incidencias</Text>
+        </Pressable>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Abrir documentos"
+          style={styles.secondaryAccessButton}
+          onPress={() => setShowDocuments(true)}
+        >
+          <Text style={styles.secondaryAccessText}>Documentos</Text>
+        </Pressable>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`Abrir alertas${alertCount ? `, ${alertCount} pendientes` : ""}`}
+          style={[
+            styles.secondaryAccessButton,
+            alertCount > 0 && styles.secondaryAccessWarning,
+          ]}
+          onPress={() => setShowAlerts(true)}
+        >
+          <Text style={styles.secondaryAccessText}>
+            Alertas{alertCount ? ` (${alertCount})` : ""}
+          </Text>
+        </Pressable>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`Abrir recordatorios${reminderCount ? `, ${reminderCount} pendientes` : ""}`}
+          style={[
+            styles.secondaryAccessButton,
+            reminderCount > 0 && styles.secondaryAccessWarning,
+          ]}
+          onPress={() => setShowReminders(true)}
+        >
+          <Text style={styles.secondaryAccessText}>
+            Recordatorios{reminderCount ? ` (${reminderCount})` : ""}
+          </Text>
+        </Pressable>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Abrir privacidad y cuenta"
+          style={styles.secondaryAccessButton}
+          onPress={() => setShowSettings(true)}
+        >
+          <Text style={styles.secondaryAccessText}>Cuenta</Text>
+        </Pressable>
+      </ScrollView>
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        style={styles.tabs}
+      >
+        {(
+          ["tasks", "events", "meals", "products", "shopping-lists"] as Kind[]
+        ).map((x) => (
+          <Pressable
+            key={x}
+            accessibilityRole="tab"
+            accessibilityLabel={labels[x]}
+            accessibilityState={{ selected: tab === x }}
+            style={[styles.tab, tab === x && styles.activeTab]}
+            onPress={() => setTab(x)}
+          >
+            <Text>{labels[x]}</Text>
+          </Pressable>
+        ))}
+      </ScrollView>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={createLabels[tab]}
+        style={styles.createButton}
+        onPress={() => setCreateOpen(true)}
+      >
+        <Text style={styles.createButtonPlus}>＋</Text>
+        <Text style={styles.createButtonText}>{createLabels[tab]}</Text>
+      </Pressable>
+      {tab === "events" ? (
+        <AgendaCalendar
+          events={items.data ?? []}
+          tasks={agendaTasks.data ?? []}
+          isLoading={items.isLoading || agendaTasks.isLoading}
+        />
+      ) : tab === "tasks" ? (
+        <TaskBoard
+          tasks={items.data ?? []}
+          members={members.data ?? []}
+          homeId={home.id}
+          isLoading={items.isLoading || members.isLoading}
+        />
+      ) : tab === "products" ? (
+        <InventoryBoard
+          products={items.data ?? []}
+          homeId={home.id}
+          isLoading={items.isLoading}
+        />
+      ) : tab === "shopping-lists" ? (
+        <ShoppingBoard
+          lists={items.data ?? []}
+          homeId={home.id}
+          isLoading={items.isLoading}
+        />
+      ) : (
+        <ScrollView contentContainerStyle={{ gap: 12, paddingBottom: 40 }}>
+          {items.isLoading ? (
+            <ActivityIndicator />
+          ) : items.data?.length ? (
+            items.data.map((x) => (
+              <View key={x.id} style={styles.card}>
+                <Text style={styles.cardTitle}>{x.title ?? x.name}</Text>
+                <Text style={styles.muted}>
+                  {x.status ??
+                    x.mealType ??
+                    x.location ??
+                    "Compartido con el hogar"}
+                </Text>
+              </View>
+            ))
+          ) : (
+            <View style={styles.empty}>
+              <Text style={styles.cardTitle}>Todo despejado</Text>
+              <Text style={styles.muted}>
+                Añade el primer elemento para este hogar.
+              </Text>
+            </View>
+          )}
+        </ScrollView>
+      )}
+      <CreateResourceModal
+        visible={createOpen}
+        kind={tab}
+        title={title}
+        date={scheduledDate}
+        assignee={assignee}
+        reminderMinutes={reminderMinutes}
+        members={members.data ?? []}
+        isSaving={add.isPending}
+        onTitle={setTitle}
+        onDate={setScheduledDate}
+        onAssignee={setAssignee}
+        onReminder={setReminderMinutes}
+        onClose={() => setCreateOpen(false)}
+        onSave={() => add.mutate()}
+      />
+      <Modal
+        visible={homeCreateOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setHomeCreateOpen(false)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalCard}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle} accessibilityRole="header">
+                Crear otro hogar
+              </Text>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Cerrar creación de hogar"
+                style={styles.closeButton}
+                onPress={() => setHomeCreateOpen(false)}
+              >
+                <Text style={styles.closeButtonText}>×</Text>
+              </Pressable>
+            </View>
+            <Text style={styles.fieldLabel}>Nombre</Text>
+            <TextInput
+              style={styles.input}
+              accessibilityLabel="Nombre del nuevo hogar"
+              placeholder="Ej. Casa del Olivo"
+              value={homeName}
+              onChangeText={setHomeName}
+            />
+            <View style={styles.modalActions}>
+              <AccessibleButton
+                label="Cancelar"
+                style={styles.secondaryButton}
+                textStyle={styles.secondaryButtonText}
+                onPress={() => setHomeCreateOpen(false)}
+              />
+              <AccessibleButton
+                label="Crear hogar"
+                busy={createHome.isPending}
+                disabled={!homeName.trim()}
+                style={styles.button}
+                textStyle={styles.buttonText}
+                onPress={() => createHome.mutate()}
+              />
+            </View>
+          </View>
+        </View>
+      </Modal>
+      <JoinInvitationModal
+        visible={joinInvitationOpen}
+        token={invitationToken}
+        isJoining={acceptInvitation.isPending}
+        onToken={setInvitationToken}
+        onClose={() => setJoinInvitationOpen(false)}
+        onJoin={() => acceptInvitation.mutate()}
+      />
+    </SafeAreaView>
+  );
+}
+const labels: Record<Kind, string> = {
+  tasks: "Tareas",
+  events: "Agenda",
+  meals: "Menú",
+  products: "Inventario",
+  "shopping-lists": "Compras",
+};
+function Button({ label, onPress }: { label: string; onPress: () => void }) {
+  return (
+    <AccessibleButton
+      label={label}
+      style={styles.button}
+      textStyle={styles.buttonText}
+      onPress={onPress}
+    />
+  );
+}
+function Root() {
+  const [ready, setReady] = useState(false),
+    [logged, setLogged] = useState(false);
+  useEffect(() => {
+    const expireSession = () => {
+      void offlineQueue.clear();
+      void sessionStorage.remove("activeHomeId");
+      client.clear();
+      setLogged(false);
+    };
+    unauthorizedListener = expireSession;
+    getAccessToken().then((x) => {
+      setLogged(!!x);
+      setReady(true);
+    });
+    return () => {
+      if (unauthorizedListener === expireSession) unauthorizedListener = null;
+    };
+  }, []);
+  if (!ready) return <ActivityIndicator style={{ flex: 1 }} />;
+  return logged ? (
+    <HomeApp onLogout={() => setLogged(false)} />
+  ) : (
+    <Login onDone={() => setLogged(true)} />
+  );
+}
+export default function App() {
+  return (
+    <QueryClientProvider client={client}>
+      <StatusBar style="dark" />
+      <Root />
+    </QueryClientProvider>
+  );
+}
+const styles = StyleSheet.create({
+  page: { flex: 1, backgroundColor: "#F7F5EF", padding: 20 },
+  pageWide: { width: "100%", maxWidth: 980, alignSelf: "center" },
+  center: {
+    flex: 1,
+    backgroundColor: "#F7F5EF",
+    padding: 28,
+    justifyContent: "center",
+    gap: 14,
+  },
+  header: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+    marginBottom: 16,
+  },
+  headerCompact: { alignItems: "flex-start", flexWrap: "wrap", gap: 8 },
+  brand: { fontSize: 30, fontWeight: "800", color: "#18392B" },
+  subtitle: { fontSize: 17, color: "#65756D", marginBottom: 14 },
+  eyebrow: { fontSize: 11, letterSpacing: 2, color: "#7B8F83" },
+  realtimeStatus: { color: "#65756D", fontSize: 12, marginTop: 3 },
+  offlineQueueStatus: { color: "#9A5B13", fontSize: 12, marginTop: 2 },
+  input: {
+    minHeight: 48,
+    backgroundColor: "#FFF",
+    borderWidth: 1,
+    borderColor: "#E3E2DA",
+    borderRadius: 14,
+    padding: 14,
+    fontSize: 16,
+  },
+  button: {
+    backgroundColor: "#2E6B4E",
+    borderRadius: 14,
+    paddingHorizontal: 18,
+    paddingVertical: 14,
+    alignItems: "center",
+  },
+  buttonText: { color: "#FFF", fontWeight: "700", fontSize: 16 },
+  link: { color: "#2E6B4E", fontWeight: "700", padding: 10 },
+  tabs: { flexGrow: 0, marginBottom: 16 },
+  tab: {
+    minHeight: 44,
+    justifyContent: "center",
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    borderRadius: 20,
+    backgroundColor: "#ECEAE2",
+    marginRight: 8,
+  },
+  activeTab: { backgroundColor: "#CBE5D5" },
+  composer: { flexDirection: "row", gap: 10, marginBottom: 12 },
+  card: {
+    backgroundColor: "#FFF",
+    padding: 18,
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: "#ECEAE3",
+  },
+  cardTitle: { fontSize: 17, fontWeight: "700", color: "#20352B" },
+  muted: { color: "#748078", marginTop: 5 },
+  empty: { alignItems: "center", padding: 40 },
+  calendarScroll: { paddingBottom: 40 },
+  monthHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    marginBottom: 14,
+  },
+  monthButton: {
+    width: 42,
+    height: 42,
+    borderRadius: 21,
+    backgroundColor: "#FFF",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  monthButtonText: { fontSize: 28, color: "#2E6B4E", lineHeight: 30 },
+  monthTitle: {
+    fontSize: 19,
+    fontWeight: "800",
+    color: "#20352B",
+    textTransform: "capitalize",
+  },
+  weekRow: { flexDirection: "row", marginBottom: 4 },
+  weekDay: {
+    width: "14.285%",
+    textAlign: "center",
+    fontSize: 12,
+    fontWeight: "700",
+    color: "#718078",
+  },
+  calendarGrid: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    backgroundColor: "#FFF",
+    borderRadius: 18,
+    padding: 6,
+    borderWidth: 1,
+    borderColor: "#ECEAE3",
+  },
+  dayCell: {
+    width: "14.285%",
+    minHeight: 58,
+    alignItems: "center",
+    paddingTop: 7,
+    borderRadius: 12,
+  },
+  selectedDay: { backgroundColor: "#E0F0E6" },
+  dayNumber: { fontSize: 14, fontWeight: "600", color: "#2D4137" },
+  outsideDay: { color: "#BBC2BD" },
+  today: { color: "#2E6B4E", fontWeight: "900" },
+  dots: { flexDirection: "row", gap: 3, marginTop: 7 },
+  dot: { width: 6, height: 6, borderRadius: 3, backgroundColor: "#E4A85B" },
+  taskDot: { backgroundColor: "#4C8B6B" },
+  selectedTitle: {
+    fontSize: 18,
+    fontWeight: "800",
+    color: "#20352B",
+    marginTop: 22,
+    marginBottom: 10,
+    textTransform: "capitalize",
+  },
+  agendaEntry: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+    backgroundColor: "#FFF",
+    borderRadius: 16,
+    padding: 15,
+    marginBottom: 10,
+    borderWidth: 1,
+    borderColor: "#ECEAE3",
+  },
+  entryMarker: {
+    width: 5,
+    height: 38,
+    borderRadius: 4,
+    backgroundColor: "#E4A85B",
+  },
+  taskMarker: { backgroundColor: "#4C8B6B" },
+  assignees: { flexGrow: 0, marginBottom: 14 },
+  memberChip: {
+    minHeight: 44,
+    justifyContent: "center",
+    paddingHorizontal: 13,
+    paddingVertical: 8,
+    borderRadius: 18,
+    backgroundColor: "#ECEAE2",
+    marginRight: 7,
+  },
+  memberChipActive: { backgroundColor: "#CBE5D5" },
+  taskHeader: { flexDirection: "row", alignItems: "center", gap: 12 },
+  checkButton: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    borderWidth: 2,
+    borderColor: "#8AA397",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  checkButtonDone: { backgroundColor: "#2E6B4E", borderColor: "#2E6B4E" },
+  checkText: { color: "#FFF", fontWeight: "900" },
+  completedCard: { opacity: 0.7 },
+  completedText: { textDecorationLine: "line-through", color: "#89938E" },
+  checklistRow: {
+    minHeight: 44,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 9,
+    marginTop: 12,
+    marginLeft: 42,
+  },
+  smallCheck: {
+    width: 20,
+    height: 20,
+    borderRadius: 6,
+    borderWidth: 1,
+    borderColor: "#91A098",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  smallCheckDone: { backgroundColor: "#79A98D", borderColor: "#79A98D" },
+  smallCheckText: { fontSize: 12, color: "#FFF", fontWeight: "800" },
+  checklistText: { color: "#405148" },
+  statusRow: { flexDirection: "row", flexWrap: "wrap", gap: 7, marginTop: 15 },
+  statusChip: {
+    minHeight: 44,
+    justifyContent: "center",
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    borderRadius: 14,
+    backgroundColor: "#F0EFEA",
+  },
+  statusChipActive: { backgroundColor: "#D6EBDD" },
+  statusText: { fontSize: 12, fontWeight: "600", color: "#405148" },
+  addStepButton: {
+    minHeight: 44,
+    justifyContent: "center",
+    alignSelf: "flex-start",
+    marginTop: 12,
+    marginLeft: 42,
+    paddingHorizontal: 11,
+    paddingVertical: 8,
+    borderRadius: 10,
+    backgroundColor: "#E4EFE8",
+  },
+  addStepButtonText: { fontSize: 13, fontWeight: "700", color: "#2E6B4E" },
+  createButton: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 8,
+    backgroundColor: "#2E6B4E",
+    borderRadius: 15,
+    padding: 13,
+    marginBottom: 16,
+  },
+  createButtonPlus: { fontSize: 20, color: "#FFF", fontWeight: "800" },
+  createButtonText: { color: "#FFF", fontWeight: "800", fontSize: 15 },
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: "rgba(17,35,27,.45)",
+    alignItems: "center",
+    justifyContent: "center",
+    padding: 20,
+  },
+  modalCard: {
+    width: "100%",
+    maxWidth: 520,
+    backgroundColor: "#F7F5EF",
+    borderRadius: 24,
+    padding: 22,
+    gap: 10,
+  },
+  modalScrollContent: {
+    flexGrow: 1,
+    justifyContent: "center",
+    alignItems: "center",
+    padding: 20,
+  },
+  modalHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    marginBottom: 8,
+  },
+  modalTitle: { fontSize: 24, fontWeight: "800", color: "#18392B" },
+  closeButton: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: "#E9E7DF",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  closeButtonText: { fontSize: 26, color: "#526159", lineHeight: 28 },
+  fieldLabel: {
+    fontSize: 13,
+    fontWeight: "700",
+    color: "#526159",
+    marginTop: 6,
+  },
+  modalActions: {
+    flexDirection: "row",
+    justifyContent: "flex-end",
+    gap: 10,
+    marginTop: 16,
+  },
+  secondaryButton: {
+    borderRadius: 14,
+    paddingHorizontal: 18,
+    paddingVertical: 14,
+    backgroundColor: "#E9E7DF",
+  },
+  secondaryButtonText: { color: "#405148", fontWeight: "700" },
+  accountLinkButton: { marginTop: 10, paddingHorizontal: 10 },
+  settingsContent: { gap: 12, paddingBottom: 40 },
+  dangerHelp: { color: "#69776F", lineHeight: 21, marginBottom: 8 },
+  dangerButton: {
+    marginTop: 16,
+    paddingHorizontal: 18,
+    paddingVertical: 13,
+    borderRadius: 14,
+    alignItems: "center",
+    backgroundColor: "#A3523F",
+  },
+  dangerButtonText: { color: "#FFF", fontWeight: "800" },
+  memberHeader: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    justifyContent: "space-between",
+    gap: 12,
+  },
+  memberIdentity: { flex: 1 },
+  roleBadge: {
+    borderRadius: 999,
+    backgroundColor: "#DDEBE2",
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+  },
+  roleBadgeText: { color: "#2F6A4F", fontSize: 12, fontWeight: "800" },
+  memberActions: { flexDirection: "row", flexWrap: "wrap", gap: 8, marginTop: 12 },
+  memberRemoveButton: {
+    minHeight: 44,
+    justifyContent: "center",
+    borderRadius: 14,
+    paddingHorizontal: 16,
+    backgroundColor: "#F4DDD7",
+  },
+  memberRemoveText: { color: "#873E30", fontWeight: "800" },
+  noticeCard: {
+    borderRadius: 16,
+    backgroundColor: "#EEF1EC",
+    padding: 14,
+  },
+  invitationResult: { gap: 8, marginTop: 12 },
+  invitationLink: {
+    borderRadius: 12,
+    backgroundColor: "#EEF1EC",
+    color: "#2F6A4F",
+    padding: 12,
+  },
+  disabledButton: { opacity: 0.5 },
+  inventoryHeader: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+    gap: 12,
+  },
+  stockBadge: {
+    minWidth: 68,
+    alignItems: "center",
+    backgroundColor: "#E3F0E8",
+    padding: 9,
+    borderRadius: 14,
+  },
+  lowStockBadge: { backgroundColor: "#F8DFC7" },
+  stockNumber: { fontSize: 19, fontWeight: "900", color: "#20352B" },
+  stockUnit: { fontSize: 11, color: "#69776F" },
+  stockActions: { flexDirection: "row", gap: 8, marginTop: 15 },
+  stockAction: {
+    minHeight: 44,
+    justifyContent: "center",
+    flex: 1,
+    alignItems: "center",
+    padding: 10,
+    borderRadius: 11,
+    backgroundColor: "#EEF1EC",
+  },
+  stockActionText: { fontWeight: "700", color: "#365346" },
+  smallPrimaryButton: {
+    minHeight: 44,
+    justifyContent: "center",
+    paddingHorizontal: 11,
+    paddingVertical: 8,
+    borderRadius: 11,
+    backgroundColor: "#E1EFE6",
+  },
+  smallPrimaryText: { fontWeight: "700", color: "#2E6B4E" },
+  shoppingRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    paddingVertical: 11,
+    borderBottomWidth: 1,
+    borderBottomColor: "#EFEEE8",
+  },
+  shoppingName: { flex: 1, color: "#34483E", fontSize: 15 },
+  receiveButton: {
+    marginTop: 14,
+    padding: 12,
+    borderRadius: 12,
+    backgroundColor: "#2E6B4E",
+    alignItems: "center",
+  },
+  receiveButtonText: { color: "#FFF", fontWeight: "800" },
+  headerActions: { flexDirection: "row", alignItems: "center" },
+  secondaryHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 14,
+    marginBottom: 18,
+  },
+  backButton: {
+    minHeight: 44,
+    justifyContent: "center",
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: 12,
+    backgroundColor: "#E9E7DF",
+  },
+  backButtonText: { fontWeight: "700", color: "#365346" },
+  issueBadge: {
+    paddingHorizontal: 9,
+    paddingVertical: 6,
+    borderRadius: 12,
+    backgroundColor: "#F8DFC7",
+  },
+  resolvedBadge: { backgroundColor: "#D9ECDF" },
+  issueBadgeText: { fontSize: 11, fontWeight: "800", color: "#405148" },
+  issueDescription: { color: "#53655C", marginTop: 12, lineHeight: 20 },
+  attachmentsHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    marginTop: 16,
+    marginBottom: 6,
+  },
+  attachmentTitle: { fontSize: 13, fontWeight: "800", color: "#526159" },
+  addAttachmentButton: {
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    borderRadius: 10,
+    backgroundColor: "#E4EFE8",
+  },
+  addAttachmentText: { fontSize: 12, fontWeight: "800", color: "#2E6B4E" },
+  attachmentRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    borderTopWidth: 1,
+    borderTopColor: "#EFEEE8",
+    paddingVertical: 9,
+  },
+  attachmentInfo: { flex: 1, paddingRight: 8 },
+  attachmentName: { fontWeight: "700", color: "#31473C" },
+  attachmentMeta: { fontSize: 12, color: "#7B8881", marginTop: 3 },
+  deleteAttachmentButton: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    backgroundColor: "#F5E7E2",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  deleteAttachmentText: { fontSize: 22, color: "#A3523F", lineHeight: 24 },
+  attachmentHelp: { color: "#607168", lineHeight: 20, marginVertical: 7 },
+  filePickerButton: {
+    borderWidth: 1,
+    borderStyle: "dashed",
+    borderColor: "#7FA28F",
+    borderRadius: 14,
+    padding: 16,
+    alignItems: "center",
+    backgroundColor: "#F1F7F3",
+  },
+  filePickerText: { fontWeight: "800", color: "#2E6B4E" },
+  selectedFile: {
+    backgroundColor: "#FFF",
+    borderRadius: 12,
+    padding: 13,
+    borderWidth: 1,
+    borderColor: "#E3E2DA",
+  },
+  privacyRow: { flexDirection: "row", gap: 8, marginTop: 8 },
+  privacyOption: {
+    flex: 1,
+    paddingVertical: 11,
+    paddingHorizontal: 8,
+    borderRadius: 12,
+    backgroundColor: "#E9E7DF",
+    alignItems: "center",
+  },
+  privacyOptionActive: {
+    backgroundColor: "#CBE5D5",
+    borderWidth: 1,
+    borderColor: "#84AD95",
+  },
+  privacyOptionText: { fontSize: 13, fontWeight: "700", color: "#365346" },
+  documentFile: {
+    flexDirection: "row",
+    alignItems: "center",
+    backgroundColor: "#F5F6F2",
+    borderRadius: 12,
+    padding: 12,
+    marginTop: 14,
+  },
+  documentOpen: { fontSize: 26, color: "#2E6B4E" },
+  documentAccess: { fontSize: 12, color: "#607168", marginTop: 9 },
+  documentActions: {
+    flexDirection: "row",
+    justifyContent: "flex-end",
+    gap: 8,
+    marginTop: 12,
+  },
+  deleteDocumentButton: {
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    borderRadius: 14,
+    backgroundColor: "#F5E7E2",
+  },
+  deleteDocumentText: { fontSize: 12, fontWeight: "700", color: "#A3523F" },
+  modalScroll: {
+    flexGrow: 1,
+    justifyContent: "center",
+    width: "100%",
+    alignItems: "center",
+    paddingVertical: 20,
+  },
+  batchButton: {
+    marginTop: 10,
+    paddingVertical: 10,
+    alignItems: "center",
+    borderRadius: 11,
+    backgroundColor: "#E4EFE8",
+  },
+  batchButtonText: { fontWeight: "800", color: "#2E6B4E" },
+  sectionTitle: {
+    fontSize: 19,
+    fontWeight: "800",
+    color: "#20352B",
+    marginTop: 7,
+  },
+  expiryAction: {
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    borderRadius: 11,
+    backgroundColor: "#F5E7E2",
+  },
+  expiryActionText: { fontWeight: "800", color: "#A3523F" },
+  secondaryAccess: { flexGrow: 0, marginBottom: 12 },
+  secondaryAccessButton: {
+    minHeight: 44,
+    justifyContent: "center",
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+    borderRadius: 14,
+    backgroundColor: "#E9E7DF",
+    marginRight: 8,
+  },
+  secondaryAccessWarning: { backgroundColor: "#F8DFC7" },
+  secondaryAccessText: { fontWeight: "700", color: "#365346" },
+  notificationHelp: { color: "#526159", lineHeight: 19, marginBottom: 14 },
+  reminderError: { fontSize: 12, color: "#A3523F", marginTop: 6 },
+  scannerPage: { flex: 1, backgroundColor: "#F7F5EF", padding: 20 },
+  scanButton: {
+    padding: 12,
+    borderRadius: 14,
+    alignItems: "center",
+    backgroundColor: "#DDEBE3",
+    marginBottom: 12,
+  },
+  scanButtonText: { fontWeight: "800", color: "#24583F" },
+  manualBarcode: {
+    flexDirection: "row",
+    gap: 10,
+    alignItems: "center",
+    marginBottom: 14,
+  },
+  cameraFrame: {
+    flex: 1,
+    minHeight: 360,
+    borderRadius: 22,
+    overflow: "hidden",
+    backgroundColor: "#14231C",
+  },
+  camera: { flex: 1 },
+  scanGuide: {
+    position: "absolute",
+    left: "10%",
+    right: "10%",
+    top: "32%",
+    height: 150,
+    borderWidth: 3,
+    borderColor: "#DFF4E7",
+    borderRadius: 18,
+  },
+  cameraHelp: {
+    position: "absolute",
+    bottom: 24,
+    left: 20,
+    right: 20,
+    textAlign: "center",
+    color: "#FFF",
+    fontWeight: "800",
+  },
+  scanResult: {
+    gap: 14,
+    backgroundColor: "#FFF",
+    borderRadius: 20,
+    padding: 22,
+  },
+  barcodeText: {
+    fontSize: 16,
+    fontWeight: "800",
+    letterSpacing: 1,
+    color: "#365346",
+  },
+});

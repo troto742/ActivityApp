@@ -1,16 +1,64 @@
+using System.Diagnostics;
 using System.IdentityModel.Tokens.Jwt;
+using System.Net.Mail;
 using System.Security.Claims;
+using System.Security.Cryptography;
 using System.Text;
+using System.Threading.RateLimiting;
 using HomeManager.Api;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.Http.Features;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
+using Npgsql;
 
 var builder = WebApplication.CreateBuilder(args);
-var jwtKey = builder.Configuration["Jwt:Key"] ?? "dev-only-change-this-key-before-production-123456";
+var jwtKey = builder.Configuration["Jwt:Key"];
+if (string.IsNullOrWhiteSpace(jwtKey) || Encoding.UTF8.GetByteCount(jwtKey) < 32)
+    throw new InvalidOperationException("Jwt:Key debe configurarse con al menos 32 bytes.");
+if (builder.Environment.IsProduction() && jwtKey.Contains("dev-only", StringComparison.OrdinalIgnoreCase))
+    throw new InvalidOperationException("La clave JWT de desarrollo no puede usarse en producción.");
+var authPermitLimit = builder.Configuration.GetValue("Security:AuthPermitLimit", 60);
+if (authPermitLimit < 1)
+    throw new InvalidOperationException("Security:AuthPermitLimit debe ser mayor que cero.");
+var accessTokenMinutes = builder.Configuration.GetValue("Security:AccessTokenMinutes", 15);
+var refreshTokenDays = builder.Configuration.GetValue("Security:RefreshTokenDays", 30);
+var passwordResetMinutes = builder.Configuration.GetValue("Security:PasswordResetMinutes", 30);
+if (accessTokenMinutes < 1 || refreshTokenDays < 1 || passwordResetMinutes < 1)
+    throw new InvalidOperationException("La duración de los tokens debe ser mayor que cero.");
+var allowedOrigins = builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>()
+    ?.Where(origin => !string.IsNullOrWhiteSpace(origin))
+    .Select(origin => origin.Trim().TrimEnd('/'))
+    .ToHashSet(StringComparer.OrdinalIgnoreCase)
+    ?? [];
+const long maxAttachmentSize = 10 * 1024 * 1024;
+const long maxDocumentSize = 20 * 1024 * 1024;
+var attachmentRootSetting = builder.Configuration["AttachmentStorage:Root"] ?? "App_Data/issue-attachments";
+var attachmentRoot = Path.GetFullPath(Path.IsPathRooted(attachmentRootSetting)
+    ? attachmentRootSetting
+    : Path.Combine(builder.Environment.ContentRootPath, attachmentRootSetting));
+var documentRootSetting = builder.Configuration["DocumentStorage:Root"] ?? "App_Data/documents";
+var documentRoot = Path.GetFullPath(Path.IsPathRooted(documentRootSetting)
+    ? documentRootSetting
+    : Path.Combine(builder.Environment.ContentRootPath, documentRootSetting));
+var attachmentContentTypes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+{
+    [".jpg"] = "image/jpeg", [".jpeg"] = "image/jpeg", [".png"] = "image/png",
+    [".webp"] = "image/webp", [".heic"] = "image/heic", [".heif"] = "image/heif",
+    [".pdf"] = "application/pdf", [".txt"] = "text/plain",
+    [".doc"] = "application/msword", [".docx"] = "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    [".xls"] = "application/vnd.ms-excel", [".xlsx"] = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+};
 builder.Services.AddDbContext<AppDbContext>(o => o.UseNpgsql(builder.Configuration.GetConnectionString("Postgres")));
 builder.Services.AddSingleton<IPasswordHasher<User>, PasswordHasher<User>>();
+builder.Services.AddSingleton<IPasswordResetDelivery, PasswordResetDelivery>();
+builder.Services.AddHttpClient<ExpoPushSender>();
+builder.Services.AddHostedService<ReminderDeliveryWorker>();
+builder.Services.AddSignalR();
 builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJwtBearer(o =>
 {
     o.MapInboundClaims = false;
@@ -20,32 +68,438 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJw
         ValidIssuer = "HomeManager", ValidAudience = "HomeManager.Mobile",
         IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(jwtKey)), ClockSkew = TimeSpan.FromSeconds(30)
     };
+    o.Events = new JwtBearerEvents
+    {
+        OnMessageReceived = context =>
+        {
+            var accessToken = context.Request.Query["access_token"];
+            if (!string.IsNullOrEmpty(accessToken) && context.HttpContext.Request.Path.StartsWithSegments("/hubs/home"))
+                context.Token = accessToken;
+            return Task.CompletedTask;
+        },
+        OnTokenValidated = async context =>
+        {
+            var subject = context.Principal?.FindFirstValue(JwtRegisteredClaimNames.Sub)
+                ?? context.Principal?.FindFirstValue(ClaimTypes.NameIdentifier);
+            if (!Guid.TryParse(subject, out var userId))
+            {
+                context.Fail("El token no contiene un usuario válido.");
+                return;
+            }
+
+            var db = context.HttpContext.RequestServices.GetRequiredService<AppDbContext>();
+            var tokenVersion = await db.Users.AsNoTracking().Where(x => x.Id == userId)
+                .Select(x => (int?)x.TokenVersion).SingleOrDefaultAsync(context.HttpContext.RequestAborted);
+            var versionClaim = context.Principal?.FindFirstValue("ver");
+            if (tokenVersion is null || !int.TryParse(versionClaim, out var suppliedVersion) || suppliedVersion != tokenVersion)
+                context.Fail("La sesión ya no es válida.");
+        }
+    };
 });
 builder.Services.AddAuthorization(); builder.Services.AddEndpointsApiExplorer(); builder.Services.AddSwaggerGen();
-builder.Services.AddCors(options => options.AddPolicy("MobileDevelopment", policy =>
-    policy.WithOrigins("http://localhost:8081", "http://127.0.0.1:8081")
+builder.Services.AddProblemDetails();
+builder.Services.AddExceptionHandler<ApiExceptionHandler>();
+builder.Services.AddRateLimiter(options =>
+{
+    options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    options.AddPolicy("auth", context => RateLimitPartition.GetFixedWindowLimiter(
+        context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+        _ => new FixedWindowRateLimiterOptions
+        {
+            PermitLimit = authPermitLimit,
+            Window = TimeSpan.FromMinutes(1),
+            QueueLimit = 0,
+            QueueProcessingOrder = QueueProcessingOrder.OldestFirst,
+            AutoReplenishment = true
+        }));
+    options.OnRejected = async (context, cancellationToken) =>
+    {
+        context.HttpContext.Response.ContentType = "application/json";
+        await context.HttpContext.Response.WriteAsJsonAsync(
+            new { message = "Demasiados intentos. Vuelve a intentarlo en un minuto." }, cancellationToken);
+    };
+});
+builder.Services.Configure<FormOptions>(options => options.MultipartBodyLengthLimit = maxDocumentSize);
+builder.Services.AddCors(options => options.AddPolicy("ClientOrigins", policy =>
+    policy.SetIsOriginAllowed(origin =>
+        allowedOrigins.Contains(origin.TrimEnd('/')) ||
+        (!builder.Environment.IsProduction() &&
+         Uri.TryCreate(origin, UriKind.Absolute, out var uri) &&
+         uri.IsLoopback &&
+         (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps)))
         .AllowAnyHeader()
         .AllowAnyMethod()));
 var app = builder.Build();
-app.UseSwagger(); app.UseSwaggerUI(); app.UseCors("MobileDevelopment"); app.UseAuthentication(); app.UseAuthorization();
+if (app.Environment.IsProduction()) app.UseHsts();
+app.UseExceptionHandler();
+app.Use(async (context, next) =>
+{
+    var suppliedCorrelationId = context.Request.Headers["X-Correlation-ID"].FirstOrDefault();
+    var correlationId = IsValidCorrelationId(suppliedCorrelationId)
+        ? suppliedCorrelationId!
+        : Guid.NewGuid().ToString("N");
+    context.TraceIdentifier = correlationId;
+    context.Response.Headers["X-Correlation-ID"] = correlationId;
+    context.Response.Headers["X-Content-Type-Options"] = "nosniff";
+    context.Response.Headers["X-Frame-Options"] = "DENY";
+    context.Response.Headers["Referrer-Policy"] = "no-referrer";
+
+    var stopwatch = Stopwatch.StartNew();
+    var logger = context.RequestServices.GetRequiredService<ILoggerFactory>().CreateLogger("RequestTelemetry");
+    using (logger.BeginScope(new Dictionary<string, object> { ["CorrelationId"] = correlationId }))
+    {
+        try
+        {
+            await next();
+        }
+        finally
+        {
+            stopwatch.Stop();
+            logger.LogInformation(
+                "HTTP {Method} {Path} respondió {StatusCode} en {ElapsedMilliseconds} ms",
+                context.Request.Method,
+                context.Request.Path.Value,
+                context.Response.StatusCode,
+                stopwatch.Elapsed.TotalMilliseconds);
+        }
+    }
+});
+if (!app.Environment.IsProduction())
+{
+    app.UseSwagger();
+    app.UseSwaggerUI();
+}
+app.UseRouting();
+app.UseCors("ClientOrigins");
+app.UseRateLimiter();
+app.UseAuthentication();
+app.UseAuthorization();
+app.Use(async (context, next) =>
+{
+    await next();
+
+    if (context.Response.StatusCode >= 400 || context.Request.Method is not ("POST" or "PUT" or "PATCH" or "DELETE"))
+        return;
+    if (!Guid.TryParse(context.Request.RouteValues["homeId"]?.ToString(), out var homeId))
+        return;
+
+    var resource = context.Request.Path.Value?
+        .Split('/', StringSplitOptions.RemoveEmptyEntries)
+        .SkipWhile(segment => !segment.Equals("homes", StringComparison.OrdinalIgnoreCase))
+        .Skip(2)
+        .FirstOrDefault();
+    if (string.IsNullOrWhiteSpace(resource))
+        return;
+
+    var hub = context.RequestServices.GetRequiredService<IHubContext<HomeHub>>();
+    await hub.Clients.Group(HomeHub.GroupName(homeId)).SendAsync(
+        "HomeChanged",
+        new HomeChangedMessage(homeId, resource, DateTimeOffset.UtcNow));
+});
 
 app.MapPost("/api/auth/register", async (RegisterRequest input, AppDbContext db, IPasswordHasher<User> hasher) =>
 {
+    if (string.IsNullOrWhiteSpace(input.Name) || input.Name.Trim().Length > 100)
+        return Results.BadRequest(new { message = "El nombre debe tener entre 1 y 100 caracteres." });
+    if (!MailAddress.TryCreate(input.Email?.Trim(), out _) || input.Email.Trim().Length > 254)
+        return Results.BadRequest(new { message = "El correo electrónico no es válido." });
+    if (string.IsNullOrEmpty(input.Password) || input.Password.Length is < 10 or > 128)
+        return Results.BadRequest(new { message = "La contraseña debe tener entre 10 y 128 caracteres." });
     var email = input.Email.Trim().ToLowerInvariant();
     if (await db.Users.AnyAsync(x => x.Email == email)) return Results.Conflict(new { message = "El correo ya está registrado." });
     var user = new User { Name = input.Name.Trim(), Email = email }; user.PasswordHash = hasher.HashPassword(user, input.Password);
     db.Users.Add(user); await db.SaveChangesAsync(); return Results.Created($"/api/users/{user.Id}", new { user.Id, user.Name, user.Email });
-});
+}).RequireRateLimiting("auth");
 app.MapPost("/api/auth/login", async (LoginRequest input, AppDbContext db, IPasswordHasher<User> hasher) =>
 {
+    if (string.IsNullOrWhiteSpace(input.Email) || string.IsNullOrEmpty(input.Password))
+        return Results.Unauthorized();
     var user = await db.Users.SingleOrDefaultAsync(x => x.Email == input.Email.Trim().ToLowerInvariant());
     if (user is null || hasher.VerifyHashedPassword(user, user.PasswordHash, input.Password) == PasswordVerificationResult.Failed) return Results.Unauthorized();
-    var claims = new[] { new Claim(JwtRegisteredClaimNames.Sub, user.Id.ToString()), new Claim(JwtRegisteredClaimNames.Email, user.Email) };
-    var token = new JwtSecurityToken("HomeManager", "HomeManager.Mobile", claims, expires: DateTime.UtcNow.AddHours(1), signingCredentials: new SigningCredentials(new SymmetricSecurityKey(Encoding.UTF8.GetBytes(jwtKey)), SecurityAlgorithms.HmacSha256));
-    return Results.Ok(new { accessToken = new JwtSecurityTokenHandler().WriteToken(token), expiresIn = 3600, user = new { user.Id, user.Name, user.Email } });
-});
+    var refreshToken = CreateRefreshToken(user.Id, null, refreshTokenDays);
+    db.RefreshTokens.Add(refreshToken.Entity);
+    await db.SaveChangesAsync();
+    return Results.Ok(CreateAuthResponse(user, refreshToken.RawToken, jwtKey, accessTokenMinutes));
+}).RequireRateLimiting("auth");
+
+app.MapPost("/api/auth/refresh", async (RefreshSessionRequest input, AppDbContext db) =>
+{
+    if (string.IsNullOrWhiteSpace(input.RefreshToken)) return Results.Unauthorized();
+    var tokenHash = HashOpaqueToken(input.RefreshToken);
+    var current = await db.RefreshTokens.AsNoTracking().Include(x => x.User)
+        .SingleOrDefaultAsync(x => x.TokenHash == tokenHash);
+    if (current is null) return Results.Unauthorized();
+
+    var now = DateTimeOffset.UtcNow;
+    if (current.RevokedAt is not null)
+    {
+        await db.RefreshTokens.Where(x => x.FamilyId == current.FamilyId && x.RevokedAt == null)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(x => x.RevokedAt, now));
+        return Results.Unauthorized();
+    }
+    if (current.ExpiresAt <= now)
+    {
+        await db.RefreshTokens.Where(x => x.Id == current.Id)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(x => x.RevokedAt, now));
+        return Results.Unauthorized();
+    }
+
+    var replacement = CreateRefreshToken(current.UserId, current.FamilyId, refreshTokenDays);
+    await using var transaction = await db.Database.BeginTransactionAsync();
+    var rotated = await db.RefreshTokens
+        .Where(x => x.Id == current.Id && x.RevokedAt == null && x.ExpiresAt > now)
+        .ExecuteUpdateAsync(setters => setters
+            .SetProperty(x => x.RevokedAt, now)
+            .SetProperty(x => x.ReplacedByTokenHash, replacement.Entity.TokenHash));
+    if (rotated != 1)
+    {
+        await db.RefreshTokens.Where(x => x.FamilyId == current.FamilyId && x.RevokedAt == null)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(x => x.RevokedAt, now));
+        await transaction.CommitAsync();
+        return Results.Unauthorized();
+    }
+
+    db.RefreshTokens.Add(replacement.Entity);
+    await db.SaveChangesAsync();
+    await transaction.CommitAsync();
+    return Results.Ok(CreateAuthResponse(current.User, replacement.RawToken, jwtKey, accessTokenMinutes));
+}).RequireRateLimiting("auth");
+
+app.MapPost("/api/auth/logout", async (RefreshSessionRequest input, AppDbContext db) =>
+{
+    if (string.IsNullOrWhiteSpace(input.RefreshToken)) return Results.NoContent();
+    var tokenHash = HashOpaqueToken(input.RefreshToken);
+    var familyId = await db.RefreshTokens.Where(x => x.TokenHash == tokenHash)
+        .Select(x => (Guid?)x.FamilyId).SingleOrDefaultAsync();
+    if (familyId is not null)
+        await db.RefreshTokens.Where(x => x.FamilyId == familyId && x.RevokedAt == null)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(x => x.RevokedAt, DateTimeOffset.UtcNow));
+    return Results.NoContent();
+}).RequireRateLimiting("auth");
+
+app.MapPost("/api/auth/password-reset/request", async (
+    PasswordResetRequest input,
+    AppDbContext db,
+    IPasswordResetDelivery delivery,
+    IWebHostEnvironment environment,
+    CancellationToken cancellationToken) =>
+{
+    const string responseMessage = "Si el correo está registrado, recibirás instrucciones para recuperar la contraseña.";
+    var email = input.Email?.Trim().ToLowerInvariant();
+    if (string.IsNullOrWhiteSpace(email) || !MailAddress.TryCreate(email, out _))
+        return Results.Accepted(value: new { message = responseMessage });
+    var user = await db.Users.SingleOrDefaultAsync(x => x.Email == email, cancellationToken);
+    if (user is null)
+        return Results.Accepted(value: new { message = responseMessage });
+
+    var now = DateTimeOffset.UtcNow;
+    await db.PasswordResetTokens.Where(x => x.UserId == user.Id && x.UsedAt == null)
+        .ExecuteUpdateAsync(setters => setters.SetProperty(x => x.UsedAt, now), cancellationToken);
+    var rawToken = Base64UrlEncoder.Encode(RandomNumberGenerator.GetBytes(32));
+    db.PasswordResetTokens.Add(new PasswordResetToken
+    {
+        UserId = user.Id,
+        TokenHash = HashOpaqueToken(rawToken),
+        ExpiresAt = now.AddMinutes(passwordResetMinutes)
+    });
+    await db.SaveChangesAsync(cancellationToken);
+    var resetLink = $"homemanager://reset-password?token={Uri.EscapeDataString(rawToken)}";
+    await delivery.SendAsync(user.Email, resetLink, cancellationToken);
+    return environment.IsDevelopment() || environment.IsEnvironment("Testing")
+        ? Results.Accepted(value: new { message = responseMessage, developmentToken = rawToken })
+        : Results.Accepted(value: new { message = responseMessage });
+}).RequireRateLimiting("auth");
+
+app.MapPost("/api/auth/password-reset/confirm", async (
+    PasswordResetConfirmRequest input,
+    AppDbContext db,
+    IPasswordHasher<User> hasher,
+    CancellationToken cancellationToken) =>
+{
+    if (string.IsNullOrEmpty(input.NewPassword) || input.NewPassword.Length is < 10 or > 128)
+        return Results.BadRequest(new { message = "La nueva contraseña debe tener entre 10 y 128 caracteres." });
+    if (string.IsNullOrWhiteSpace(input.Token))
+        return Results.BadRequest(new { message = "El enlace de recuperación no es válido o ha caducado." });
+    var now = DateTimeOffset.UtcNow;
+    var tokenHash = HashOpaqueToken(input.Token);
+    var resetToken = await db.PasswordResetTokens.AsNoTracking()
+        .SingleOrDefaultAsync(x => x.TokenHash == tokenHash, cancellationToken);
+    if (resetToken is null || resetToken.UsedAt is not null || resetToken.ExpiresAt <= now)
+        return Results.BadRequest(new { message = "El enlace de recuperación no es válido o ha caducado." });
+
+    await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+    var claimed = await db.PasswordResetTokens
+        .Where(x => x.Id == resetToken.Id && x.UsedAt == null && x.ExpiresAt > now)
+        .ExecuteUpdateAsync(setters => setters.SetProperty(x => x.UsedAt, now), cancellationToken);
+    if (claimed != 1)
+        return Results.BadRequest(new { message = "El enlace de recuperación no es válido o ha caducado." });
+    var user = await db.Users.SingleAsync(x => x.Id == resetToken.UserId, cancellationToken);
+    user.PasswordHash = hasher.HashPassword(user, input.NewPassword);
+    user.TokenVersion++;
+    await db.PasswordResetTokens.Where(x => x.UserId == user.Id && x.UsedAt == null)
+        .ExecuteUpdateAsync(setters => setters.SetProperty(x => x.UsedAt, now), cancellationToken);
+    await db.RefreshTokens.Where(x => x.UserId == user.Id && x.RevokedAt == null)
+        .ExecuteUpdateAsync(setters => setters.SetProperty(x => x.RevokedAt, now), cancellationToken);
+    await db.SaveChangesAsync(cancellationToken);
+    await transaction.CommitAsync(cancellationToken);
+    return Results.NoContent();
+}).RequireRateLimiting("auth");
 
 var secured = app.MapGroup("/api").RequireAuthorization();
+secured.MapGet("/account", async (ClaimsPrincipal principal, AppDbContext db) =>
+{
+    var user = await db.Users.AsNoTracking().SingleAsync(x => x.Id == principal.UserId());
+    return Results.Ok(new { user.Id, user.Name, user.Email });
+});
+secured.MapPut("/account", async (
+    UpdateProfileRequest input,
+    ClaimsPrincipal principal,
+    AppDbContext db,
+    IPasswordHasher<User> hasher) =>
+{
+    if (string.IsNullOrWhiteSpace(input.Name) || input.Name.Trim().Length > 100)
+        return Results.BadRequest(new { message = "El nombre debe tener entre 1 y 100 caracteres." });
+    if (!MailAddress.TryCreate(input.Email?.Trim(), out _) || input.Email.Trim().Length > 254)
+        return Results.BadRequest(new { message = "El correo electrónico no es válido." });
+    if (string.IsNullOrEmpty(input.CurrentPassword))
+        return Results.BadRequest(new { message = "Introduce tu contraseña actual." });
+
+    var userId = principal.UserId();
+    var user = await db.Users.SingleAsync(x => x.Id == userId);
+    if (hasher.VerifyHashedPassword(user, user.PasswordHash, input.CurrentPassword) == PasswordVerificationResult.Failed)
+        return Results.BadRequest(new { message = "La contraseña no es correcta." });
+    var email = input.Email.Trim().ToLowerInvariant();
+    if (await db.Users.AnyAsync(x => x.Id != userId && x.Email == email))
+        return Results.Conflict(new { message = "El correo ya está registrado." });
+
+    user.Name = input.Name.Trim();
+    user.Email = email;
+    await db.SaveChangesAsync();
+    return Results.Ok(new { user.Id, user.Name, user.Email });
+}).RequireRateLimiting("auth");
+secured.MapPut("/account/password", async (
+    ChangePasswordRequest input,
+    ClaimsPrincipal principal,
+    AppDbContext db,
+    IPasswordHasher<User> hasher) =>
+{
+    if (string.IsNullOrEmpty(input.NewPassword) || input.NewPassword.Length is < 10 or > 128)
+        return Results.BadRequest(new { message = "La nueva contraseña debe tener entre 10 y 128 caracteres." });
+    if (string.IsNullOrEmpty(input.CurrentPassword))
+        return Results.BadRequest(new { message = "Introduce tu contraseña actual." });
+
+    var user = await db.Users.SingleAsync(x => x.Id == principal.UserId());
+    if (hasher.VerifyHashedPassword(user, user.PasswordHash, input.CurrentPassword) == PasswordVerificationResult.Failed)
+        return Results.BadRequest(new { message = "La contraseña actual no es correcta." });
+    if (hasher.VerifyHashedPassword(user, user.PasswordHash, input.NewPassword) != PasswordVerificationResult.Failed)
+        return Results.BadRequest(new { message = "La nueva contraseña debe ser diferente." });
+
+    await using var transaction = await db.Database.BeginTransactionAsync();
+    user.PasswordHash = hasher.HashPassword(user, input.NewPassword);
+    user.TokenVersion++;
+    await db.RefreshTokens.Where(x => x.UserId == user.Id && x.RevokedAt == null)
+        .ExecuteUpdateAsync(setters => setters.SetProperty(x => x.RevokedAt, DateTimeOffset.UtcNow));
+    await db.SaveChangesAsync();
+    await transaction.CommitAsync();
+    return Results.NoContent();
+}).RequireRateLimiting("auth");
+secured.MapDelete("/account", async (
+    [FromBody] DeleteAccountRequest input,
+    ClaimsPrincipal principal,
+    AppDbContext db,
+    IPasswordHasher<User> hasher,
+    ILoggerFactory loggerFactory,
+    CancellationToken cancellationToken) =>
+{
+    const string requiredConfirmation = "ELIMINAR MI CUENTA";
+    if (!string.Equals(input.Confirmation?.Trim(), requiredConfirmation, StringComparison.Ordinal))
+        return Results.BadRequest(new { message = $"Escribe {requiredConfirmation} para confirmar." });
+    if (string.IsNullOrEmpty(input.Password))
+        return Results.BadRequest(new { message = "Introduce tu contraseña actual." });
+
+    var userId = principal.UserId();
+    var user = await db.Users.SingleOrDefaultAsync(x => x.Id == userId, cancellationToken);
+    if (user is null) return Results.Unauthorized();
+    if (hasher.VerifyHashedPassword(user, user.PasswordHash, input.Password) == PasswordVerificationResult.Failed)
+        return Results.BadRequest(new { message = "La contraseña no es correcta." });
+
+    var homeIds = await db.HomeMembers.AsNoTracking()
+        .Where(x => x.UserId == userId)
+        .Select(x => x.HomeId)
+        .ToArrayAsync(cancellationToken);
+    var soleHomeIds = await db.HomeMembers.AsNoTracking()
+        .Where(x => x.UserId == userId && !db.HomeMembers.Any(other => other.HomeId == x.HomeId && other.UserId != userId))
+        .Select(x => x.HomeId)
+        .ToArrayAsync(cancellationToken);
+    var sharedHomeIds = homeIds.Except(soleHomeIds).ToArray();
+    var privateDocuments = sharedHomeIds.Length == 0
+        ? []
+        : await db.Documents.AsNoTracking()
+            .Where(x => sharedHomeIds.Contains(x.HomeId) && x.CreatedById == userId && x.IsPrivate)
+            .Select(x => new SharedDocument
+            {
+                Id = x.Id, HomeId = x.HomeId, StoredFileName = x.StoredFileName
+            })
+            .ToArrayAsync(cancellationToken);
+
+    await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+
+    foreach (var homeId in sharedHomeIds)
+    {
+        var userWasAdmin = await db.HomeMembers.AnyAsync(
+            x => x.HomeId == homeId && x.UserId == userId && x.Role == "Admin", cancellationToken);
+        var anotherAdminExists = await db.HomeMembers.AnyAsync(
+            x => x.HomeId == homeId && x.UserId != userId && x.Role == "Admin", cancellationToken);
+        if (userWasAdmin && !anotherAdminExists)
+        {
+            var successorId = await db.HomeMembers.AsNoTracking()
+                .Where(x => x.HomeId == homeId && x.UserId != userId)
+                .OrderBy(x => x.UserId)
+                .Select(x => x.UserId)
+                .FirstAsync(cancellationToken);
+            await db.HomeMembers
+                .Where(x => x.HomeId == homeId && x.UserId == successorId)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(x => x.Role, "Admin"), cancellationToken);
+        }
+    }
+
+    await db.PushDevices.Where(x => x.UserId == userId).ExecuteDeleteAsync(cancellationToken);
+    await db.Reminders.Where(x => x.UserId == userId).ExecuteDeleteAsync(cancellationToken);
+    await db.DocumentPermissions.Where(x => x.UserId == userId).ExecuteDeleteAsync(cancellationToken);
+    await db.Tasks.Where(x => x.AssignedUserId == userId)
+        .ExecuteUpdateAsync(setters => setters.SetProperty(x => x.AssignedUserId, (Guid?)null), cancellationToken);
+    await db.HouseholdIssues.Where(x => x.AssignedUserId == userId)
+        .ExecuteUpdateAsync(setters => setters.SetProperty(x => x.AssignedUserId, (Guid?)null), cancellationToken);
+    await db.HomeInvitations.Where(x => x.Email == user.Email).ExecuteDeleteAsync(cancellationToken);
+
+    if (privateDocuments.Length > 0)
+    {
+        var privateDocumentIds = privateDocuments.Select(x => x.Id).ToArray();
+        await db.DocumentPermissions.Where(x => privateDocumentIds.Contains(x.DocumentId)).ExecuteDeleteAsync(cancellationToken);
+        await db.Documents.Where(x => privateDocumentIds.Contains(x.Id)).ExecuteDeleteAsync(cancellationToken);
+    }
+    if (soleHomeIds.Length > 0)
+        await DeleteHomesDataAsync(db, soleHomeIds, cancellationToken);
+
+    await db.HomeMembers.Where(x => x.UserId == userId).ExecuteDeleteAsync(cancellationToken);
+    db.Users.Remove(user);
+    await db.SaveChangesAsync(cancellationToken);
+    await transaction.CommitAsync(cancellationToken);
+
+    var logger = loggerFactory.CreateLogger("AccountDeletion");
+    foreach (var document in privateDocuments)
+        TryDeleteFileAndEmptyParent(DocumentPath(documentRoot, document), logger);
+    foreach (var homeId in soleHomeIds)
+    {
+        TryDeleteHomeStorage(attachmentRoot, homeId, logger);
+        TryDeleteHomeStorage(documentRoot, homeId, logger);
+    }
+
+    logger.LogInformation(
+        "Cuenta {UserId} eliminada; {SoleHomes} hogares exclusivos eliminados y {SharedHomes} hogares compartidos conservados.",
+        userId, soleHomeIds.Length, sharedHomeIds.Length);
+    return Results.NoContent();
+});
 secured.MapGet("/homes", async (ClaimsPrincipal p, AppDbContext db) => await db.HomeMembers.Where(x => x.UserId == p.UserId()).Select(x => new { x.Home.Id, x.Home.Name, x.Role }).ToListAsync());
 secured.MapPost("/homes", async (CreateHomeRequest input, ClaimsPrincipal p, AppDbContext db) =>
 {
@@ -55,20 +509,146 @@ secured.MapPost("/homes", async (CreateHomeRequest input, ClaimsPrincipal p, App
 secured.MapPost("/homes/{homeId:guid}/invitations", async (Guid homeId, InviteRequest input, ClaimsPrincipal p, AppDbContext db) =>
 {
     if (!await db.HomeMembers.AnyAsync(x => x.HomeId == homeId && x.UserId == p.UserId() && x.Role == "Admin")) return Results.Forbid();
-    var invite = new HomeInvitation { HomeId = homeId, Email = input.Email.Trim().ToLowerInvariant(), Token = Convert.ToHexString(Guid.NewGuid().ToByteArray()), ExpiresAt = DateTimeOffset.UtcNow.AddDays(7) };
-    db.HomeInvitations.Add(invite); await db.SaveChangesAsync(); return Results.Created($"/api/invitations/{invite.Id}", new { invite.Id, invite.Email, invite.Token, invite.ExpiresAt });
+    if (!MailAddress.TryCreate(input.Email?.Trim(), out _) || input.Email.Trim().Length > 254)
+        return Results.BadRequest(new { message = "El correo electrónico no es válido." });
+    var email = input.Email.Trim().ToLowerInvariant();
+    if (await db.HomeMembers.AnyAsync(x => x.HomeId == homeId && x.User.Email == email))
+        return Results.Conflict(new { message = "La persona ya pertenece al hogar." });
+    var existing = await db.HomeInvitations.SingleOrDefaultAsync(
+        x => x.HomeId == homeId && x.Email == email && x.AcceptedAt == null && x.ExpiresAt > DateTimeOffset.UtcNow);
+    if (existing is not null)
+        return Results.Ok(InvitationDto(existing));
+    var invite = new HomeInvitation
+    {
+        HomeId = homeId,
+        Email = email,
+        Token = Base64UrlEncoder.Encode(RandomNumberGenerator.GetBytes(32)),
+        ExpiresAt = DateTimeOffset.UtcNow.AddDays(7)
+    };
+    db.HomeInvitations.Add(invite);
+    await db.SaveChangesAsync();
+    return Results.Created($"/api/invitations/{invite.Id}", InvitationDto(invite));
 });
 secured.MapPost("/invitations/{token}/accept", async (string token, ClaimsPrincipal p, AppDbContext db) =>
 {
     var invite = await db.HomeInvitations.SingleOrDefaultAsync(x => x.Token == token && x.AcceptedAt == null && x.ExpiresAt > DateTimeOffset.UtcNow);
     if (invite is null) return Results.NotFound();
-    if (!await db.HomeMembers.AnyAsync(x => x.HomeId == invite.HomeId && x.UserId == p.UserId())) db.HomeMembers.Add(new HomeMember { HomeId = invite.HomeId, UserId = p.UserId(), Role = "Member" });
-    invite.AcceptedAt = DateTimeOffset.UtcNow; await db.SaveChangesAsync(); return Results.NoContent();
+    var userId = p.UserId();
+    var userEmail = await db.Users.Where(x => x.Id == userId).Select(x => x.Email).SingleAsync();
+    if (!string.Equals(userEmail, invite.Email, StringComparison.OrdinalIgnoreCase)) return Results.Forbid();
+    if (!await db.HomeMembers.AnyAsync(x => x.HomeId == invite.HomeId && x.UserId == userId))
+        db.HomeMembers.Add(new HomeMember { HomeId = invite.HomeId, UserId = userId, Role = "Member" });
+    invite.AcceptedAt = DateTimeOffset.UtcNow;
+    await db.SaveChangesAsync();
+    return Results.Ok(new { invite.HomeId });
 });
 secured.MapGet("/homes/{homeId:guid}/members", async (Guid homeId, ClaimsPrincipal p, AppDbContext db) =>
 {
-    if (!await IsMember(db, homeId, p.UserId())) return Results.Forbid();
-    return Results.Ok(await db.HomeMembers.Where(x => x.HomeId == homeId).OrderBy(x => x.User.Name).Select(x => new { x.UserId, x.User.Name, x.User.Email, x.Role }).ToListAsync());
+    var userId = p.UserId();
+    if (!await IsMember(db, homeId, userId)) return Results.Forbid();
+    return Results.Ok(await db.HomeMembers.Where(x => x.HomeId == homeId).OrderBy(x => x.User.Name).Select(x => new { x.UserId, x.User.Name, x.User.Email, x.Role, IsCurrentUser = x.UserId == userId }).ToListAsync());
+});
+secured.MapPut("/homes/{homeId:guid}/members/{memberId:guid}/role", async (
+    Guid homeId,
+    Guid memberId,
+    UpdateMemberRoleRequest input,
+    ClaimsPrincipal principal,
+    AppDbContext db) =>
+{
+    if (input.Role is not ("Admin" or "Member"))
+        return Results.BadRequest(new { message = "El rol debe ser Admin o Member." });
+    var requesterId = principal.UserId();
+    await using var transaction = await db.Database.BeginTransactionAsync();
+    await db.Database.ExecuteSqlInterpolatedAsync($"SELECT 1 FROM \"Homes\" WHERE \"Id\" = {homeId} FOR UPDATE");
+    if (!await db.HomeMembers.AnyAsync(x => x.HomeId == homeId && x.UserId == requesterId && x.Role == "Admin"))
+        return Results.Forbid();
+    var membership = await db.HomeMembers.SingleOrDefaultAsync(x => x.HomeId == homeId && x.UserId == memberId);
+    if (membership is null) return Results.NotFound();
+    if (membership.Role == "Admin" && input.Role == "Member" &&
+        !await db.HomeMembers.AnyAsync(x => x.HomeId == homeId && x.UserId != memberId && x.Role == "Admin"))
+        return Results.Conflict(new { message = "El hogar debe conservar al menos una persona administradora." });
+    membership.Role = input.Role;
+    await db.SaveChangesAsync();
+    await transaction.CommitAsync();
+    return Results.Ok(new { membership.UserId, membership.Role });
+});
+secured.MapDelete("/homes/{homeId:guid}/members/{memberId:guid}", async (
+    Guid homeId,
+    Guid memberId,
+    ClaimsPrincipal principal,
+    AppDbContext db,
+    ILoggerFactory loggerFactory,
+    CancellationToken cancellationToken) =>
+{
+    var requesterId = principal.UserId();
+    await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+    await db.Database.ExecuteSqlInterpolatedAsync($"SELECT 1 FROM \"Homes\" WHERE \"Id\" = {homeId} FOR UPDATE", cancellationToken);
+    if (!await db.HomeMembers.AnyAsync(x => x.HomeId == homeId && x.UserId == requesterId && x.Role == "Admin", cancellationToken))
+        return Results.Forbid();
+    var membership = await db.HomeMembers.SingleOrDefaultAsync(
+        x => x.HomeId == homeId && x.UserId == memberId, cancellationToken);
+    if (membership is null) return Results.NotFound();
+    if (membership.Role == "Admin" &&
+        !await db.HomeMembers.AnyAsync(x => x.HomeId == homeId && x.UserId != memberId && x.Role == "Admin", cancellationToken))
+        return Results.Conflict(new { message = "El hogar debe conservar al menos una persona administradora." });
+
+    var privateDocuments = await db.Documents.AsNoTracking()
+        .Where(x => x.HomeId == homeId && x.CreatedById == memberId && x.IsPrivate)
+        .Select(x => new SharedDocument { Id = x.Id, HomeId = x.HomeId, StoredFileName = x.StoredFileName })
+        .ToArrayAsync(cancellationToken);
+    var privateDocumentIds = privateDocuments.Select(x => x.Id).ToArray();
+    if (privateDocumentIds.Length > 0)
+    {
+        await db.DocumentPermissions.Where(x => privateDocumentIds.Contains(x.DocumentId)).ExecuteDeleteAsync(cancellationToken);
+        await db.Documents.Where(x => privateDocumentIds.Contains(x.Id)).ExecuteDeleteAsync(cancellationToken);
+    }
+    await db.DocumentPermissions.Where(x => x.HomeId == homeId && x.UserId == memberId).ExecuteDeleteAsync(cancellationToken);
+    await db.Reminders.Where(x => x.HomeId == homeId && x.UserId == memberId).ExecuteDeleteAsync(cancellationToken);
+    await db.Tasks.Where(x => x.HomeId == homeId && x.AssignedUserId == memberId)
+        .ExecuteUpdateAsync(setters => setters.SetProperty(x => x.AssignedUserId, (Guid?)null), cancellationToken);
+    await db.HouseholdIssues.Where(x => x.HomeId == homeId && x.AssignedUserId == memberId)
+        .ExecuteUpdateAsync(setters => setters.SetProperty(x => x.AssignedUserId, (Guid?)null), cancellationToken);
+    db.HomeMembers.Remove(membership);
+    await db.SaveChangesAsync(cancellationToken);
+    await transaction.CommitAsync(cancellationToken);
+
+    var logger = loggerFactory.CreateLogger("MemberManagement");
+    foreach (var document in privateDocuments)
+        TryDeleteFileAndEmptyParent(DocumentPath(documentRoot, document), logger);
+    return Results.NoContent();
+});
+secured.MapPost("/devices", async (PushDeviceRequest input, ClaimsPrincipal p, AppDbContext db) =>
+{
+    var token=input.ExpoPushToken.Trim();var platform=input.Platform.Trim().ToLowerInvariant();
+    if((!token.StartsWith("ExpoPushToken[")&&!token.StartsWith("ExponentPushToken["))||!token.EndsWith(']')||token.Length>255)return Results.BadRequest(new{message="El token push de Expo no es válido."});
+    if(platform is not ("android" or "ios"))return Results.BadRequest(new{message="La plataforma del dispositivo no es válida."});
+    var device=await db.PushDevices.SingleOrDefaultAsync(x=>x.ExpoPushToken==token);
+    if(device is null){device=new PushDevice{UserId=p.UserId(),ExpoPushToken=token,Platform=platform};db.PushDevices.Add(device);}else{device.UserId=p.UserId();device.Platform=platform;device.IsActive=true;device.UpdatedAt=DateTimeOffset.UtcNow;}
+    await db.SaveChangesAsync();return Results.Ok(new{device.Id,device.Platform,device.IsActive,device.UpdatedAt});
+});
+secured.MapPost("/devices/deactivate", async (PushDeviceRequest input, ClaimsPrincipal p, AppDbContext db) =>
+{
+    var device=await db.PushDevices.SingleOrDefaultAsync(x=>x.ExpoPushToken==input.ExpoPushToken&&x.UserId==p.UserId());if(device is null)return Results.NoContent();device.IsActive=false;device.UpdatedAt=DateTimeOffset.UtcNow;await db.SaveChangesAsync();return Results.NoContent();
+});
+secured.MapGet("/homes/{homeId:guid}/reminders", async (Guid homeId, ClaimsPrincipal p, AppDbContext db) =>
+{
+    var userId=p.UserId();if(!await IsMember(db,homeId,userId))return Results.Forbid();
+    return Results.Ok(await db.Reminders.AsNoTracking().Where(x=>x.HomeId==homeId&&x.UserId==userId&&x.CancelledAt==null).OrderBy(x=>x.ScheduledAt).Select(x=>new{x.Id,x.TargetType,x.TargetId,x.Title,x.ScheduledAt,x.SentAt,x.DeliveryAttempts,x.LastError}).ToListAsync());
+});
+secured.MapPost("/homes/{homeId:guid}/reminders", async (Guid homeId, CreateReminderRequest input, ClaimsPrincipal p, AppDbContext db) =>
+{
+    var userId=p.UserId();if(!await IsMember(db,homeId,userId))return Results.Forbid();
+    var targetType=input.TargetType.Trim();if(targetType is not ("Task" or "Event"))return Results.BadRequest(new{message="El recordatorio debe pertenecer a una tarea o evento."});
+    var scheduledAt=input.ScheduledAt.ToUniversalTime();if(scheduledAt<=DateTimeOffset.UtcNow||scheduledAt>DateTimeOffset.UtcNow.AddYears(1))return Results.BadRequest(new{message="La fecha del recordatorio debe estar en el futuro y dentro del próximo año."});
+    if(string.IsNullOrWhiteSpace(input.IdempotencyKey)||input.IdempotencyKey.Length>120)return Results.BadRequest(new{message="La clave de idempotencia no es válida."});
+    var existing=await db.Reminders.AsNoTracking().SingleOrDefaultAsync(x=>x.HomeId==homeId&&x.UserId==userId&&x.IdempotencyKey==input.IdempotencyKey);if(existing is not null)return Results.Ok(ReminderDto(existing));
+    string? resourceTitle=targetType=="Task"?await db.Tasks.Where(x=>x.Id==input.TargetId&&x.HomeId==homeId&&x.Status!="Completed").Select(x=>x.Title).SingleOrDefaultAsync():await db.Events.Where(x=>x.Id==input.TargetId&&x.HomeId==homeId).Select(x=>x.Title).SingleOrDefaultAsync();
+    if(resourceTitle is null)return Results.NotFound();
+    var reminder=new Reminder{HomeId=homeId,CreatedById=userId,UserId=userId,TargetType=targetType,TargetId=input.TargetId,Title=$"{(targetType=="Task"?"Tarea":"Evento")}: {resourceTitle}",ScheduledAt=scheduledAt,IdempotencyKey=input.IdempotencyKey};db.Reminders.Add(reminder);await db.SaveChangesAsync();return Results.Created($"/api/homes/{homeId}/reminders/{reminder.Id}",ReminderDto(reminder));
+});
+secured.MapDelete("/homes/{homeId:guid}/reminders/{reminderId:guid}", async (Guid homeId, Guid reminderId, ClaimsPrincipal p, AppDbContext db) =>
+{
+    var userId=p.UserId();if(!await IsMember(db,homeId,userId))return Results.Forbid();var reminder=await db.Reminders.SingleOrDefaultAsync(x=>x.Id==reminderId&&x.HomeId==homeId&&x.UserId==userId);if(reminder is null)return Results.NotFound();reminder.CancelledAt=DateTimeOffset.UtcNow;await db.SaveChangesAsync();return Results.NoContent();
 });
 secured.MapGet("/homes/{homeId:guid}/tasks", async (Guid homeId, ClaimsPrincipal p, AppDbContext db) =>
 {
@@ -79,7 +659,7 @@ secured.MapPost("/homes/{homeId:guid}/tasks", async (Guid homeId, CreateTaskRequ
 {
     if (!await IsMember(db, homeId, p.UserId())) return Results.Forbid();
     if (input.AssignedUserId is not null && !await IsMember(db, homeId, input.AssignedUserId.Value)) return Results.BadRequest(new { message = "La persona asignada no pertenece al hogar." });
-    var task = new TaskItem { HomeId=homeId, CreatedById=p.UserId(), Title=input.Title.Trim(), Description=input.Description, DueAt=input.DueAt, Priority=input.Priority ?? "Normal", AssignedUserId=input.AssignedUserId };
+    var task = new TaskItem { HomeId=homeId, CreatedById=p.UserId(), Title=input.Title.Trim(), Description=input.Description, DueAt=input.DueAt?.ToUniversalTime(), Priority=input.Priority ?? "Normal", AssignedUserId=input.AssignedUserId };
     task.Checklist = (input.Checklist ?? []).Where(x => !string.IsNullOrWhiteSpace(x)).Select((title,index) => new TaskChecklistItem { Title=title.Trim(), Position=index }).ToList();
     db.Tasks.Add(task); await db.SaveChangesAsync(); return Results.Created($"/api/homes/{homeId}/tasks/{task.Id}",new { task.Id,task.HomeId,task.Title,task.Description,task.DueAt,task.Priority,task.Status,task.AssignedUserId,checklist=task.Checklist.Select(i=>new{i.Id,i.Title,i.IsCompleted,i.Position}) });
 });
@@ -88,8 +668,8 @@ secured.MapPatch("/homes/{homeId:guid}/tasks/{taskId:guid}", async (Guid homeId,
     if (!await IsMember(db, homeId, p.UserId())) return Results.Forbid();
     var task=await db.Tasks.SingleOrDefaultAsync(x=>x.Id==taskId&&x.HomeId==homeId); if(task is null)return Results.NotFound();
     if (input.AssignedUserId is not null && !await IsMember(db, homeId, input.AssignedUserId.Value)) return Results.BadRequest(new { message = "La persona asignada no pertenece al hogar." });
-    if(input.Title is not null)task.Title=input.Title.Trim(); if(input.Description is not null)task.Description=input.Description; if(input.DueAt.HasValue)task.DueAt=input.DueAt; if(input.Priority is not null)task.Priority=input.Priority; if(input.AssignedUserId.HasValue)task.AssignedUserId=input.AssignedUserId;
-    if(input.Status is not null){if(input.Status is not ("Pending" or "InProgress" or "Completed" or "Postponed"))return Results.BadRequest(new{message="Estado de tarea no válido."});task.Status=input.Status;task.CompletedAt=input.Status=="Completed"?DateTimeOffset.UtcNow:null;}
+    if(input.Title is not null)task.Title=input.Title.Trim(); if(input.Description is not null)task.Description=input.Description; if(input.DueAt.HasValue)task.DueAt=input.DueAt.Value.ToUniversalTime(); if(input.Priority is not null)task.Priority=input.Priority; if(input.AssignedUserId.HasValue)task.AssignedUserId=input.AssignedUserId;
+    if(input.Status is not null){if(input.Status is not ("Pending" or "InProgress" or "Completed" or "Postponed"))return Results.BadRequest(new{message="Estado de tarea no válido."});task.Status=input.Status;task.CompletedAt=input.Status=="Completed"?DateTimeOffset.UtcNow:null;if(input.Status=="Completed")await db.Reminders.Where(x=>x.HomeId==homeId&&x.TargetType=="Task"&&x.TargetId==taskId&&x.SentAt==null&&x.CancelledAt==null).ExecuteUpdateAsync(setters=>setters.SetProperty(x=>x.CancelledAt,DateTimeOffset.UtcNow));}
     await db.SaveChangesAsync(); return Results.Ok(task);
 });
 secured.MapPost("/homes/{homeId:guid}/tasks/{taskId:guid}/checklist", async (Guid homeId, Guid taskId, AddChecklistItemRequest input, ClaimsPrincipal p, AppDbContext db) =>
@@ -101,22 +681,289 @@ secured.MapPatch("/homes/{homeId:guid}/tasks/{taskId:guid}/checklist/{itemId:gui
 {
     if (!await IsMember(db, homeId, p.UserId())) return Results.Forbid();var item=await db.TaskChecklistItems.SingleOrDefaultAsync(x=>x.Id==itemId&&x.TaskId==taskId&&x.Task.HomeId==homeId);if(item is null)return Results.NotFound();item.IsCompleted=input.IsCompleted;await db.SaveChangesAsync();return Results.Ok(item);
 });
-MapHomeResource<CalendarEvent, CreateEventRequest>(secured, "/homes/{homeId:guid}/events", db => db.Events, (x, i, u) => { x.Title=i.Title; x.StartsAt=i.StartsAt; x.EndsAt=i.EndsAt; x.IsPrivate=i.IsPrivate; x.CreatedById=u; });
+MapHomeResource<CalendarEvent, CreateEventRequest>(secured, "/homes/{homeId:guid}/events", db => db.Events, (x, i, u) => { x.Title=i.Title; x.StartsAt=i.StartsAt.ToUniversalTime(); x.EndsAt=i.EndsAt?.ToUniversalTime(); x.IsPrivate=i.IsPrivate; x.CreatedById=u; });
 MapHomeResource<MealPlanEntry, CreateMealRequest>(secured, "/homes/{homeId:guid}/meals", db => db.Meals, (x, i, u) => { x.Title=i.Title; x.MealType=i.MealType; x.PlannedFor=i.PlannedFor; x.RecipeId=i.RecipeId; x.CreatedById=u; });
-MapHomeResource<Product, CreateProductRequest>(secured, "/homes/{homeId:guid}/products", db => db.Products, (x, i, u) => { x.Name=i.Name; x.Quantity=i.Quantity; x.Unit=i.Unit; x.MinimumQuantity=i.MinimumQuantity; x.Location=i.Location; x.CreatedById=u; });
+secured.MapGet("/homes/{homeId:guid}/products", async (Guid homeId, ClaimsPrincipal p, AppDbContext db) =>
+{
+    if(!await IsMember(db,homeId,p.UserId()))return Results.Forbid();return Results.Ok(await db.Products.AsNoTracking().Where(x=>x.HomeId==homeId).OrderBy(x=>x.Name).Select(x=>new{x.Id,x.HomeId,x.CreatedById,x.CreatedAt,x.Name,x.Quantity,x.Unit,x.MinimumQuantity,x.Location,x.Barcode}).ToListAsync());
+});
+secured.MapPost("/homes/{homeId:guid}/products", async (Guid homeId, CreateProductRequest input, ClaimsPrincipal p, AppDbContext db) =>
+{
+    var userId=p.UserId();if(!await IsMember(db,homeId,userId))return Results.Forbid();if(string.IsNullOrWhiteSpace(input.Name)||string.IsNullOrWhiteSpace(input.Unit)||input.Quantity<0||input.MinimumQuantity<0)return Results.BadRequest(new{message="Los datos del producto no son válidos."});
+    var barcode=NormalizeBarcode(input.Barcode);if(input.Barcode is not null&&barcode is null)return Results.BadRequest(new{message="El código no es válido."});if(barcode is not null&&await db.Products.AnyAsync(x=>x.HomeId==homeId&&x.Barcode==barcode))return Results.Conflict(new{message="Este código ya está asignado a otro producto del hogar."});
+    var product=new Product{HomeId=homeId,CreatedById=userId,Name=input.Name.Trim(),Quantity=input.Quantity,Unit=input.Unit.Trim(),MinimumQuantity=input.MinimumQuantity,Location=string.IsNullOrWhiteSpace(input.Location)?null:input.Location.Trim(),Barcode=barcode};db.Products.Add(product);await db.SaveChangesAsync();return Results.Created($"/api/homes/{homeId}/products/{product.Id}",ProductDto(product));
+});
+secured.MapGet("/homes/{homeId:guid}/products/by-barcode/{barcode}", async (Guid homeId, string barcode, ClaimsPrincipal p, AppDbContext db) =>
+{
+    if(!await IsMember(db,homeId,p.UserId()))return Results.Forbid();var normalized=NormalizeBarcode(barcode);if(normalized is null)return Results.BadRequest(new{message="El código no es válido."});var product=await db.Products.AsNoTracking().SingleOrDefaultAsync(x=>x.HomeId==homeId&&x.Barcode==normalized);return product is null?Results.NotFound():Results.Ok(ProductDto(product));
+});
+secured.MapPut("/homes/{homeId:guid}/products/{productId:guid}/barcode", async (Guid homeId, Guid productId, AssignBarcodeRequest input, ClaimsPrincipal p, AppDbContext db) =>
+{
+    if(!await IsMember(db,homeId,p.UserId()))return Results.Forbid();var barcode=NormalizeBarcode(input.Barcode);if(barcode is null)return Results.BadRequest(new{message="El código no es válido."});if(await db.Products.AnyAsync(x=>x.HomeId==homeId&&x.Barcode==barcode&&x.Id!=productId))return Results.Conflict(new{message="Este código ya está asignado a otro producto del hogar."});var product=await db.Products.SingleOrDefaultAsync(x=>x.Id==productId&&x.HomeId==homeId);if(product is null)return Results.NotFound();product.Barcode=barcode;await db.SaveChangesAsync();return Results.Ok(ProductDto(product));
+});
 secured.MapGet("/homes/{homeId:guid}/recipes", async (Guid homeId, ClaimsPrincipal p, AppDbContext db) => { if(!await IsMember(db,homeId,p.UserId()))return Results.Forbid();return Results.Ok(await db.Recipes.Where(x=>x.HomeId==homeId).OrderBy(x=>x.Name).Select(x=>new{x.Id,x.HomeId,x.Name,x.Description,x.Servings,x.PreparationMinutes,ingredients=x.Ingredients.Select(i=>new{i.Id,i.ProductId,i.Name,i.Quantity,i.Unit}).ToList()}).ToListAsync()); });
 secured.MapPost("/homes/{homeId:guid}/recipes", async (Guid homeId, CreateRecipeRequest input, ClaimsPrincipal p, AppDbContext db) => { if(!await IsMember(db,homeId,p.UserId()))return Results.Forbid();var recipe=new Recipe{HomeId=homeId,CreatedById=p.UserId(),Name=input.Name.Trim(),Description=input.Description,Servings=input.Servings,PreparationMinutes=input.PreparationMinutes,Ingredients=input.Ingredients.Select((x,index)=>new RecipeIngredient{Name=x.Name.Trim(),Quantity=x.Quantity,Unit=x.Unit,ProductId=x.ProductId}).ToList()};db.Recipes.Add(recipe);await db.SaveChangesAsync();return Results.Created($"/api/homes/{homeId}/recipes/{recipe.Id}",new{recipe.Id,recipe.HomeId,recipe.Name,recipe.Description,recipe.Servings,recipe.PreparationMinutes,ingredients=recipe.Ingredients.Select(i=>new{i.Id,i.ProductId,i.Name,i.Quantity,i.Unit})}); });
-secured.MapPost("/homes/{homeId:guid}/products/{productId:guid}/movements", async (Guid homeId, Guid productId, InventoryMovementRequest input, ClaimsPrincipal p, AppDbContext db) => { if(!await IsMember(db,homeId,p.UserId()))return Results.Forbid();var existing=await db.InventoryMovements.SingleOrDefaultAsync(x=>x.HomeId==homeId&&x.IdempotencyKey==input.IdempotencyKey);if(existing is not null)return Results.Ok(existing);await using var transaction=await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable);var product=await db.Products.SingleOrDefaultAsync(x=>x.Id==productId&&x.HomeId==homeId);if(product is null)return Results.NotFound();var result=product.Quantity+input.QuantityDelta;if(result<0)return Results.BadRequest(new{message="El movimiento dejaría el stock en negativo."});product.Quantity=result;var movement=new InventoryMovement{HomeId=homeId,CreatedById=p.UserId(),ProductId=productId,QuantityDelta=input.QuantityDelta,ResultingQuantity=result,Reason=input.Reason,IdempotencyKey=input.IdempotencyKey};db.InventoryMovements.Add(movement);await db.SaveChangesAsync();await transaction.CommitAsync();return Results.Created($"/api/homes/{homeId}/products/{productId}/movements/{movement.Id}",movement); });
+secured.MapPost("/homes/{homeId:guid}/products/{productId:guid}/movements", async (Guid homeId, Guid productId, InventoryMovementRequest input, ClaimsPrincipal p, AppDbContext db) =>
+{
+    if(!await IsMember(db,homeId,p.UserId()))return Results.Forbid();
+    var existing=await db.InventoryMovements.SingleOrDefaultAsync(x=>x.HomeId==homeId&&x.IdempotencyKey==input.IdempotencyKey);if(existing is not null)return Results.Ok(existing);
+    await using var transaction=await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable);
+    try
+    {
+        var product=await db.Products.SingleOrDefaultAsync(x=>x.Id==productId&&x.HomeId==homeId);if(product is null)return Results.NotFound();
+        var result=product.Quantity+input.QuantityDelta;if(result<0)return Results.BadRequest(new{message="El movimiento dejaría el stock en negativo."});
+        product.Quantity=result;var movement=new InventoryMovement{HomeId=homeId,CreatedById=p.UserId(),ProductId=productId,QuantityDelta=input.QuantityDelta,ResultingQuantity=result,Reason=input.Reason,IdempotencyKey=input.IdempotencyKey};
+        db.InventoryMovements.Add(movement);await db.SaveChangesAsync();await transaction.CommitAsync();
+        return Results.Created($"/api/homes/{homeId}/products/{productId}/movements/{movement.Id}",movement);
+    }
+    catch(Exception exception) when(IsSerializationFailure(exception))
+    {
+        await transaction.RollbackAsync();
+        return Results.Conflict(new{message="El inventario cambió al mismo tiempo en otro dispositivo. Actualiza y vuelve a intentarlo."});
+    }
+});
+secured.MapGet("/homes/{homeId:guid}/products/{productId:guid}/batches", async (Guid homeId, Guid productId, ClaimsPrincipal p, AppDbContext db) =>
+{
+    if(!await IsMember(db,homeId,p.UserId()))return Results.Forbid();
+    if(!await db.Products.AnyAsync(x=>x.Id==productId&&x.HomeId==homeId))return Results.NotFound();
+    return Results.Ok(await db.InventoryBatches.AsNoTracking().Where(x=>x.HomeId==homeId&&x.ProductId==productId&&x.Quantity>0).OrderBy(x=>x.ExpiresOn).Select(x=>new{x.Id,x.ProductId,x.Quantity,x.ExpiresOn,x.LotCode,x.Location,x.CreatedAt}).ToListAsync());
+});
+secured.MapPost("/homes/{homeId:guid}/products/{productId:guid}/batches", async (Guid homeId, Guid productId, CreateInventoryBatchRequest input, ClaimsPrincipal p, AppDbContext db) =>
+{
+    var userId=p.UserId();if(!await IsMember(db,homeId,userId))return Results.Forbid();
+    if(input.Quantity<=0)return Results.BadRequest(new{message="La cantidad del lote debe ser mayor que cero."});
+    if(string.IsNullOrWhiteSpace(input.IdempotencyKey)||input.IdempotencyKey.Length>120)return Results.BadRequest(new{message="La clave de idempotencia no es válida."});
+    var existing=await db.InventoryBatches.AsNoTracking().SingleOrDefaultAsync(x=>x.HomeId==homeId&&x.IdempotencyKey==input.IdempotencyKey);
+    if(existing is not null)return Results.Ok(new{existing.Id,existing.ProductId,existing.Quantity,existing.ExpiresOn,existing.LotCode,existing.Location,existing.CreatedAt});
+    await using var transaction=await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable);
+    var product=await db.Products.SingleOrDefaultAsync(x=>x.Id==productId&&x.HomeId==homeId);if(product is null)return Results.NotFound();
+    var batch=new InventoryBatch{HomeId=homeId,CreatedById=userId,ProductId=productId,Quantity=input.Quantity,ExpiresOn=input.ExpiresOn,LotCode=string.IsNullOrWhiteSpace(input.LotCode)?null:input.LotCode.Trim(),Location=string.IsNullOrWhiteSpace(input.Location)?product.Location:input.Location.Trim(),IdempotencyKey=input.IdempotencyKey};
+    product.Quantity+=input.Quantity;db.InventoryBatches.Add(batch);db.InventoryMovements.Add(new InventoryMovement{HomeId=homeId,CreatedById=userId,ProductId=productId,QuantityDelta=input.Quantity,ResultingQuantity=product.Quantity,Reason="BatchReceipt",IdempotencyKey=$"batch:{batch.IdempotencyKey}"});
+    await db.SaveChangesAsync();await transaction.CommitAsync();
+    return Results.Created($"/api/homes/{homeId}/products/{productId}/batches/{batch.Id}",new{batch.Id,batch.ProductId,batch.Quantity,batch.ExpiresOn,batch.LotCode,batch.Location,batch.CreatedAt});
+});
+secured.MapPost("/homes/{homeId:guid}/products/{productId:guid}/batches/{batchId:guid}/consume", async (Guid homeId, Guid productId, Guid batchId, ConsumeInventoryBatchRequest input, ClaimsPrincipal p, AppDbContext db) =>
+{
+    var userId=p.UserId();if(!await IsMember(db,homeId,userId))return Results.Forbid();
+    if(input.Quantity<=0)return Results.BadRequest(new{message="La cantidad consumida debe ser mayor que cero."});
+    if(string.IsNullOrWhiteSpace(input.IdempotencyKey)||input.IdempotencyKey.Length>120)return Results.BadRequest(new{message="La clave de idempotencia no es válida."});
+    var movementKey=$"batch-consume:{batchId}:{input.IdempotencyKey}";
+    if(await db.InventoryMovements.AnyAsync(x=>x.HomeId==homeId&&x.IdempotencyKey==movementKey)){var repeated=await db.InventoryBatches.AsNoTracking().SingleOrDefaultAsync(x=>x.Id==batchId&&x.ProductId==productId&&x.HomeId==homeId);return repeated is null?Results.NotFound():Results.Ok(new{repeated.Id,repeated.ProductId,repeated.Quantity,repeated.ExpiresOn,repeated.LotCode,repeated.Location,repeated.CreatedAt});}
+    await using var transaction=await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable);
+    var batch=await db.InventoryBatches.SingleOrDefaultAsync(x=>x.Id==batchId&&x.ProductId==productId&&x.HomeId==homeId);if(batch is null)return Results.NotFound();
+    var product=await db.Products.SingleAsync(x=>x.Id==productId&&x.HomeId==homeId);
+    if(input.Quantity>batch.Quantity)return Results.BadRequest(new{message="No se puede consumir más cantidad de la disponible en el lote."});
+    if(input.Quantity>product.Quantity)return Results.BadRequest(new{message="El consumo dejaría el stock total en negativo."});
+    batch.Quantity-=input.Quantity;product.Quantity-=input.Quantity;db.InventoryMovements.Add(new InventoryMovement{HomeId=homeId,CreatedById=userId,ProductId=productId,QuantityDelta=-input.Quantity,ResultingQuantity=product.Quantity,Reason="BatchConsumption",IdempotencyKey=movementKey});
+    await db.SaveChangesAsync();await transaction.CommitAsync();return Results.Ok(new{batch.Id,batch.ProductId,batch.Quantity,batch.ExpiresOn,batch.LotCode,batch.Location,batch.CreatedAt});
+});
+secured.MapGet("/homes/{homeId:guid}/alerts", async (Guid homeId, int? days, ClaimsPrincipal p, AppDbContext db) =>
+{
+    if(!await IsMember(db,homeId,p.UserId()))return Results.Forbid();
+    var homeTimeZone=await db.Homes.Where(x=>x.Id==homeId).Select(x=>x.TimeZone).SingleAsync();
+    var today=HomeDate(homeTimeZone);var thresholdDays=Math.Clamp(days??14,1,90);var limit=today.AddDays(thresholdDays);
+    var lowStock=await db.Products.AsNoTracking().Where(x=>x.HomeId==homeId&&x.Quantity<=x.MinimumQuantity).OrderBy(x=>x.Name).Select(x=>new{x.Id,x.Name,x.Quantity,x.Unit,x.MinimumQuantity,x.Location}).ToListAsync();
+    var expiring=await db.InventoryBatches.AsNoTracking().Where(x=>x.HomeId==homeId&&x.Quantity>0&&x.ExpiresOn<=limit).OrderBy(x=>x.ExpiresOn).Select(x=>new{x.Id,x.ProductId,productName=x.Product.Name,unit=x.Product.Unit,x.Quantity,x.ExpiresOn,x.LotCode,x.Location}).ToListAsync();
+    return Results.Ok(new{generatedFor=today,thresholdDays,lowStock,expiring=expiring.Select(x=>new{x.Id,x.ProductId,x.productName,x.unit,x.Quantity,x.ExpiresOn,x.LotCode,x.Location,daysRemaining=x.ExpiresOn.DayNumber-today.DayNumber})});
+});
 secured.MapGet("/homes/{homeId:guid}/shopping-lists", async (Guid homeId, ClaimsPrincipal p, AppDbContext db) => { if(!await IsMember(db,homeId,p.UserId()))return Results.Forbid();return Results.Ok(await db.ShoppingLists.Where(x=>x.HomeId==homeId).OrderByDescending(x=>x.CreatedAt).Select(x=>new{x.Id,x.HomeId,x.Name,x.CreatedAt,items=x.Items.Select(i=>new{i.Id,i.ProductId,i.Name,i.Quantity,i.Unit,i.IsPurchased,i.IsReceived,i.AddedById,i.ActualPrice}).ToList()}).ToListAsync()); });
 secured.MapPost("/homes/{homeId:guid}/shopping-lists", async (Guid homeId, CreateShoppingListRequest input, ClaimsPrincipal p, AppDbContext db) => { if(!await IsMember(db,homeId,p.UserId()))return Results.Forbid();var list=new ShoppingList{HomeId=homeId,CreatedById=p.UserId(),Name=input.Name.Trim()};db.ShoppingLists.Add(list);await db.SaveChangesAsync();return Results.Created($"/api/homes/{homeId}/shopping-lists/{list.Id}",list); });
 secured.MapPost("/homes/{homeId:guid}/shopping-lists/{listId:guid}/items", async (Guid homeId, Guid listId, CreateShoppingItemRequest input, ClaimsPrincipal p, AppDbContext db) => { if(!await IsMember(db,homeId,p.UserId()))return Results.Forbid();if(!await db.ShoppingLists.AnyAsync(x=>x.Id==listId&&x.HomeId==homeId))return Results.NotFound();if(input.ProductId is not null&&!await db.Products.AnyAsync(x=>x.Id==input.ProductId&&x.HomeId==homeId))return Results.BadRequest(new{message="El producto no pertenece al hogar."});var item=new ShoppingListItem{ShoppingListId=listId,ProductId=input.ProductId,Name=input.Name.Trim(),Quantity=input.Quantity,Unit=input.Unit,AddedById=p.UserId()};db.ShoppingListItems.Add(item);await db.SaveChangesAsync();return Results.Created($"/api/homes/{homeId}/shopping-lists/{listId}/items/{item.Id}",new{item.Id,item.ShoppingListId,item.ProductId,item.Name,item.Quantity,item.Unit,item.IsPurchased,item.IsReceived,item.AddedById,item.ActualPrice}); });
 secured.MapPatch("/homes/{homeId:guid}/shopping-lists/{listId:guid}/items/{itemId:guid}", async (Guid homeId, Guid listId, Guid itemId, UpdateShoppingItemRequest input, ClaimsPrincipal p, AppDbContext db) => { if(!await IsMember(db,homeId,p.UserId()))return Results.Forbid();var item=await db.ShoppingListItems.SingleOrDefaultAsync(x=>x.Id==itemId&&x.ShoppingListId==listId&&x.ShoppingList.HomeId==homeId);if(item is null)return Results.NotFound();item.IsPurchased=input.IsPurchased;item.ActualPrice=input.ActualPrice;await db.SaveChangesAsync();return Results.Ok(item); });
 secured.MapPost("/homes/{homeId:guid}/shopping-lists/{listId:guid}/receive", async (Guid homeId, Guid listId, ReceiveShoppingListRequest input, ClaimsPrincipal p, AppDbContext db) => { if(!await IsMember(db,homeId,p.UserId()))return Results.Forbid();await using var transaction=await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable);var items=await db.ShoppingListItems.Where(x=>x.ShoppingListId==listId&&x.ShoppingList.HomeId==homeId&&x.IsPurchased&&!x.IsReceived).ToListAsync();foreach(var item in items){var key=$"{input.IdempotencyKey}:{item.Id}";if(await db.InventoryMovements.AnyAsync(x=>x.HomeId==homeId&&x.IdempotencyKey==key)){item.IsReceived=true;continue;}Product? product=item.ProductId is Guid productId?await db.Products.SingleOrDefaultAsync(x=>x.Id==productId&&x.HomeId==homeId):await db.Products.FirstOrDefaultAsync(x=>x.HomeId==homeId&&x.Name.ToLower()==item.Name.ToLower());if(product is null){product=new Product{HomeId=homeId,CreatedById=p.UserId(),Name=item.Name,Unit=item.Unit,Quantity=0,MinimumQuantity=0};db.Products.Add(product);item.ProductId=product.Id;}product.Quantity+=item.Quantity;db.InventoryMovements.Add(new InventoryMovement{HomeId=homeId,CreatedById=p.UserId(),ProductId=product.Id,QuantityDelta=item.Quantity,ResultingQuantity=product.Quantity,Reason="PurchaseReceipt",IdempotencyKey=key});item.IsReceived=true;}await db.SaveChangesAsync();await transaction.CommitAsync();return Results.Ok(new{received=items.Count(x=>x.IsReceived)}); });
-secured.MapGet("/homes/{homeId:guid}/issues", async (Guid homeId, ClaimsPrincipal p, AppDbContext db) => {if(!await IsMember(db,homeId,p.UserId()))return Results.Forbid();return Results.Ok(await db.HouseholdIssues.Where(x=>x.HomeId==homeId).OrderBy(x=>x.Status=="Resolved").ThenByDescending(x=>x.CreatedAt).ToListAsync());});
+secured.MapGet("/homes/{homeId:guid}/issues", async (Guid homeId, ClaimsPrincipal p, AppDbContext db) => {if(!await IsMember(db,homeId,p.UserId()))return Results.Forbid();return Results.Ok(await db.HouseholdIssues.Where(x=>x.HomeId==homeId).OrderBy(x=>x.Status=="Resolved").ThenByDescending(x=>x.CreatedAt).Select(x=>new{x.Id,x.HomeId,x.CreatedById,x.CreatedAt,x.Title,x.Description,x.Location,x.Priority,x.Status,x.AssignedUserId,x.LinkedTaskId,x.ResolvedAt,attachments=x.Attachments.OrderByDescending(a=>a.CreatedAt).Select(a=>new{a.Id,a.OriginalFileName,a.ContentType,a.Size,a.CreatedById,a.CreatedAt,downloadUrl=$"/api/homes/{homeId}/issues/{x.Id}/attachments/{a.Id}"}).ToList()}).ToListAsync());});
 secured.MapPost("/homes/{homeId:guid}/issues", async (Guid homeId, CreateIssueRequest input, ClaimsPrincipal p, AppDbContext db) => {if(!await IsMember(db,homeId,p.UserId()))return Results.Forbid();if(input.AssignedUserId is not null&&!await IsMember(db,homeId,input.AssignedUserId.Value))return Results.BadRequest(new{message="La persona responsable no pertenece al hogar."});var issue=new HouseholdIssue{HomeId=homeId,CreatedById=p.UserId(),Title=input.Title.Trim(),Description=input.Description,Location=input.Location,Priority=input.Priority??"Normal",AssignedUserId=input.AssignedUserId};db.HouseholdIssues.Add(issue);await db.SaveChangesAsync();return Results.Created($"/api/homes/{homeId}/issues/{issue.Id}",issue);});
 secured.MapPatch("/homes/{homeId:guid}/issues/{issueId:guid}", async (Guid homeId, Guid issueId, UpdateIssueRequest input, ClaimsPrincipal p, AppDbContext db) => {if(!await IsMember(db,homeId,p.UserId()))return Results.Forbid();var issue=await db.HouseholdIssues.SingleOrDefaultAsync(x=>x.Id==issueId&&x.HomeId==homeId);if(issue is null)return Results.NotFound();if(input.Status is not null){if(input.Status is not ("Pending" or "Repairing" or "Resolved"))return Results.BadRequest(new{message="Estado de incidencia no válido."});issue.Status=input.Status;issue.ResolvedAt=input.Status=="Resolved"?DateTimeOffset.UtcNow:null;}if(input.AssignedUserId.HasValue){if(!await IsMember(db,homeId,input.AssignedUserId.Value))return Results.BadRequest(new{message="La persona responsable no pertenece al hogar."});issue.AssignedUserId=input.AssignedUserId;}await db.SaveChangesAsync();return Results.Ok(issue);});
 secured.MapPost("/homes/{homeId:guid}/issues/{issueId:guid}/create-task", async (Guid homeId, Guid issueId, ClaimsPrincipal p, AppDbContext db) => {if(!await IsMember(db,homeId,p.UserId()))return Results.Forbid();var issue=await db.HouseholdIssues.SingleOrDefaultAsync(x=>x.Id==issueId&&x.HomeId==homeId);if(issue is null)return Results.NotFound();if(issue.LinkedTaskId is Guid linkedId)return Results.Ok(new{taskId=linkedId});var task=new TaskItem{HomeId=homeId,CreatedById=p.UserId(),Title=$"Resolver: {issue.Title}",Description=issue.Description,Priority=issue.Priority,AssignedUserId=issue.AssignedUserId,DueAt=DateTimeOffset.UtcNow.AddDays(1)};db.Tasks.Add(task);issue.LinkedTaskId=task.Id;await db.SaveChangesAsync();return Results.Created($"/api/homes/{homeId}/tasks/{task.Id}",new{taskId=task.Id});});
-app.MapGet("/health", () => Results.Ok(new { status = "ok" })); app.Run();
+secured.MapPost("/homes/{homeId:guid}/issues/{issueId:guid}/attachments", async (Guid homeId, Guid issueId, HttpRequest request, ClaimsPrincipal p, AppDbContext db, CancellationToken cancellationToken) =>
+{
+    if (!await IsMember(db, homeId, p.UserId())) return Results.Forbid();
+    if (!await db.HouseholdIssues.AnyAsync(x => x.Id == issueId && x.HomeId == homeId, cancellationToken)) return Results.NotFound();
+    if (!request.HasFormContentType) return Results.BadRequest(new { message = "Envía el archivo como multipart/form-data en el campo 'file'." });
+
+    var form = await request.ReadFormAsync(cancellationToken);
+    var file = form.Files.GetFile("file");
+    if (file is null || file.Length == 0) return Results.BadRequest(new { message = "Selecciona un archivo no vacío." });
+    if (file.Length > maxAttachmentSize) return Results.BadRequest(new { message = "El archivo no puede superar 10 MB." });
+
+    var originalFileName = Path.GetFileName(file.FileName).Trim();
+    if (string.IsNullOrWhiteSpace(originalFileName) || originalFileName.Length > 255) return Results.BadRequest(new { message = "El nombre del archivo no es válido." });
+    var extension = Path.GetExtension(originalFileName);
+    if (!attachmentContentTypes.TryGetValue(extension, out var contentType)) return Results.BadRequest(new { message = "Tipo de archivo no permitido. Usa imágenes, PDF, texto o documentos de Office." });
+
+    var storedFileName = $"{Guid.NewGuid():N}{extension.ToLowerInvariant()}";
+    var issueDirectory = Path.Combine(attachmentRoot, homeId.ToString("N"), issueId.ToString("N"));
+    Directory.CreateDirectory(issueDirectory);
+    var storedPath = Path.Combine(issueDirectory, storedFileName);
+    try
+    {
+        await using (var stream = new FileStream(storedPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, FileOptions.Asynchronous))
+            await file.CopyToAsync(stream, cancellationToken);
+        var attachment = new IssueAttachment { HomeId=homeId, IssueId=issueId, CreatedById=p.UserId(), OriginalFileName=originalFileName, StoredFileName=storedFileName, ContentType=contentType, Size=file.Length };
+        db.IssueAttachments.Add(attachment);
+        await db.SaveChangesAsync(cancellationToken);
+        return Results.Created($"/api/homes/{homeId}/issues/{issueId}/attachments/{attachment.Id}", AttachmentDto(attachment));
+    }
+    catch
+    {
+        if (File.Exists(storedPath)) File.Delete(storedPath);
+        throw;
+    }
+}).DisableAntiforgery();
+secured.MapGet("/homes/{homeId:guid}/issues/{issueId:guid}/attachments/{attachmentId:guid}", async (Guid homeId, Guid issueId, Guid attachmentId, ClaimsPrincipal p, AppDbContext db) =>
+{
+    if (!await IsMember(db, homeId, p.UserId())) return Results.Forbid();
+    var attachment = await db.IssueAttachments.AsNoTracking().SingleOrDefaultAsync(x => x.Id == attachmentId && x.IssueId == issueId && x.HomeId == homeId);
+    if (attachment is null) return Results.NotFound();
+    var path = AttachmentPath(attachmentRoot, attachment);
+    return File.Exists(path) ? Results.File(path, attachment.ContentType, attachment.OriginalFileName, enableRangeProcessing:true) : Results.NotFound();
+});
+secured.MapDelete("/homes/{homeId:guid}/issues/{issueId:guid}/attachments/{attachmentId:guid}", async (Guid homeId, Guid issueId, Guid attachmentId, ClaimsPrincipal p, AppDbContext db) =>
+{
+    var userId = p.UserId();
+    if (!await IsMember(db, homeId, userId)) return Results.Forbid();
+    var attachment = await db.IssueAttachments.SingleOrDefaultAsync(x => x.Id == attachmentId && x.IssueId == issueId && x.HomeId == homeId);
+    if (attachment is null) return Results.NotFound();
+    var canDelete = attachment.CreatedById == userId || await db.HomeMembers.AnyAsync(x => x.HomeId == homeId && x.UserId == userId && x.Role == "Admin");
+    if (!canDelete) return Results.Forbid();
+    var path = AttachmentPath(attachmentRoot, attachment);
+    db.IssueAttachments.Remove(attachment);
+    await db.SaveChangesAsync();
+    if (File.Exists(path)) File.Delete(path);
+    return Results.NoContent();
+});
+secured.MapGet("/homes/{homeId:guid}/documents", async (Guid homeId, ClaimsPrincipal p, AppDbContext db) =>
+{
+    var userId = p.UserId();
+    var role = await db.HomeMembers.Where(x => x.HomeId == homeId && x.UserId == userId).Select(x => x.Role).SingleOrDefaultAsync();
+    if (role is null) return Results.Forbid();
+    var isAdmin = role == "Admin";
+    return Results.Ok(await db.Documents.AsNoTracking()
+        .Where(x => x.HomeId == homeId && (!x.IsPrivate || x.CreatedById == userId || x.Permissions.Any(permission => permission.UserId == userId)))
+        .OrderByDescending(x => x.CreatedAt)
+        .Select(x => new { x.Id,x.HomeId,x.CreatedById,x.CreatedAt,x.Title,x.Description,x.OriginalFileName,x.ContentType,x.Size,x.IsPrivate,allowedUserIds=x.Permissions.Select(permission=>permission.UserId).ToList(),canManage=x.CreatedById==userId||isAdmin,downloadUrl=$"/api/homes/{homeId}/documents/{x.Id}/download" })
+        .ToListAsync());
+});
+secured.MapPost("/homes/{homeId:guid}/documents", async (Guid homeId, HttpRequest request, ClaimsPrincipal p, AppDbContext db, CancellationToken cancellationToken) =>
+{
+    var userId = p.UserId();
+    if (!await IsMember(db, homeId, userId)) return Results.Forbid();
+    if (!request.HasFormContentType) return Results.BadRequest(new { message = "Envía el documento como multipart/form-data en el campo 'file'." });
+    var form = await request.ReadFormAsync(cancellationToken);
+    var file = form.Files.GetFile("file");
+    var title = form["title"].ToString().Trim();
+    var description = form["description"].ToString().Trim();
+    var isPrivate = bool.TryParse(form["isPrivate"].FirstOrDefault(), out var privateValue) && privateValue;
+    if (string.IsNullOrWhiteSpace(title) || title.Length > 120) return Results.BadRequest(new { message = "El título es obligatorio y no puede superar 120 caracteres." });
+    if (description.Length > 1000) return Results.BadRequest(new { message = "La descripción no puede superar 1000 caracteres." });
+    if (file is null || file.Length == 0) return Results.BadRequest(new { message = "Selecciona un documento no vacío." });
+    if (file.Length > maxDocumentSize) return Results.BadRequest(new { message = "El documento no puede superar 20 MB." });
+    var originalFileName = Path.GetFileName(file.FileName).Trim();
+    if (string.IsNullOrWhiteSpace(originalFileName) || originalFileName.Length > 255) return Results.BadRequest(new { message = "El nombre del documento no es válido." });
+    var extension = Path.GetExtension(originalFileName);
+    if (!attachmentContentTypes.TryGetValue(extension, out var contentType)) return Results.BadRequest(new { message = "Tipo de documento no permitido. Usa imágenes, PDF, texto o documentos de Office." });
+
+    var allowedUserIds = new HashSet<Guid>();
+    foreach (var value in form["allowedUserIds"])
+    {
+        if (!Guid.TryParse(value, out var allowedUserId)) return Results.BadRequest(new { message = "La lista de personas autorizadas no es válida." });
+        if (allowedUserId != userId) allowedUserIds.Add(allowedUserId);
+    }
+    if (isPrivate && allowedUserIds.Count > 0)
+    {
+        var memberCount = await db.HomeMembers.CountAsync(x => x.HomeId == homeId && allowedUserIds.Contains(x.UserId), cancellationToken);
+        if (memberCount != allowedUserIds.Count) return Results.BadRequest(new { message = "Alguna persona autorizada no pertenece al hogar." });
+    }
+
+    var document = new SharedDocument { HomeId=homeId,CreatedById=userId,Title=title,Description=string.IsNullOrWhiteSpace(description)?null:description,OriginalFileName=originalFileName,StoredFileName=$"{Guid.NewGuid():N}{extension.ToLowerInvariant()}",ContentType=contentType,Size=file.Length,IsPrivate=isPrivate };
+    if (isPrivate) document.Permissions = allowedUserIds.Select(id => new DocumentPermission { DocumentId=document.Id,HomeId=homeId,UserId=id }).ToList();
+    var documentDirectory = Path.Combine(documentRoot, homeId.ToString("N"), document.Id.ToString("N"));
+    Directory.CreateDirectory(documentDirectory);
+    var storedPath = Path.Combine(documentDirectory, document.StoredFileName);
+    try
+    {
+        await using (var stream = new FileStream(storedPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, FileOptions.Asynchronous))
+            await file.CopyToAsync(stream, cancellationToken);
+        db.Documents.Add(document);
+        await db.SaveChangesAsync(cancellationToken);
+        return Results.Created($"/api/homes/{homeId}/documents/{document.Id}", DocumentDto(document, true));
+    }
+    catch
+    {
+        if (File.Exists(storedPath)) File.Delete(storedPath);
+        throw;
+    }
+}).DisableAntiforgery();
+secured.MapPut("/homes/{homeId:guid}/documents/{documentId:guid}/access", async (Guid homeId, Guid documentId, UpdateDocumentAccessRequest input, ClaimsPrincipal p, AppDbContext db) =>
+{
+    var userId = p.UserId();
+    if (!await IsMember(db, homeId, userId)) return Results.Forbid();
+    var document = await db.Documents.Include(x=>x.Permissions).SingleOrDefaultAsync(x=>x.Id==documentId&&x.HomeId==homeId);
+    if (document is null) return Results.NotFound();
+    var isAdmin = await db.HomeMembers.AnyAsync(x=>x.HomeId==homeId&&x.UserId==userId&&x.Role=="Admin");
+    if (document.CreatedById != userId && !isAdmin) return Results.Forbid();
+    var allowedUserIds = input.AllowedUserIds.Where(id=>id!=userId).Distinct().ToArray();
+    if (input.IsPrivate && allowedUserIds.Length > 0 && await db.HomeMembers.CountAsync(x=>x.HomeId==homeId&&allowedUserIds.Contains(x.UserId)) != allowedUserIds.Length) return Results.BadRequest(new{message="Alguna persona autorizada no pertenece al hogar."});
+    db.DocumentPermissions.RemoveRange(document.Permissions);
+    document.IsPrivate=input.IsPrivate;
+    document.Permissions=input.IsPrivate?allowedUserIds.Select(id=>new DocumentPermission{DocumentId=document.Id,HomeId=homeId,UserId=id}).ToList():[];
+    await db.SaveChangesAsync();
+    return Results.Ok(DocumentDto(document, true));
+});
+secured.MapGet("/homes/{homeId:guid}/documents/{documentId:guid}/download", async (Guid homeId, Guid documentId, ClaimsPrincipal p, AppDbContext db) =>
+{
+    var userId = p.UserId();
+    if (!await IsMember(db, homeId, userId)) return Results.Forbid();
+    var document = await db.Documents.AsNoTracking().SingleOrDefaultAsync(x=>x.Id==documentId&&x.HomeId==homeId&&(!x.IsPrivate||x.CreatedById==userId||x.Permissions.Any(permission=>permission.UserId==userId)));
+    if (document is null) return Results.NotFound();
+    var path=DocumentPath(documentRoot,document);
+    return File.Exists(path)?Results.File(path,document.ContentType,document.OriginalFileName,enableRangeProcessing:true):Results.NotFound();
+});
+secured.MapDelete("/homes/{homeId:guid}/documents/{documentId:guid}", async (Guid homeId, Guid documentId, ClaimsPrincipal p, AppDbContext db) =>
+{
+    var userId=p.UserId();
+    if(!await IsMember(db,homeId,userId))return Results.Forbid();
+    var document=await db.Documents.SingleOrDefaultAsync(x=>x.Id==documentId&&x.HomeId==homeId);
+    if(document is null)return Results.NotFound();
+    var isAdmin=await db.HomeMembers.AnyAsync(x=>x.HomeId==homeId&&x.UserId==userId&&x.Role=="Admin");
+    if(document.CreatedById!=userId&&!isAdmin)return Results.Forbid();
+    var path=DocumentPath(documentRoot,document);
+    db.Documents.Remove(document);await db.SaveChangesAsync();
+    if(File.Exists(path))File.Delete(path);
+    return Results.NoContent();
+});
+app.MapHub<HomeHub>("/hubs/home");
+app.MapGet("/health/live", () => Results.Ok(new { status = "live" }));
+app.MapGet("/health/ready", DatabaseHealth);
+app.MapGet("/health", DatabaseHealth);
+if (builder.Configuration.GetValue("Database:MigrateOnStartup", false))
+{
+    await using var scope = app.Services.CreateAsyncScope();
+    var database = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+    await database.Database.MigrateAsync();
+}
+app.Run();
+
+static async Task<IResult> DatabaseHealth(
+    AppDbContext db,
+    ILoggerFactory loggerFactory,
+    CancellationToken cancellationToken)
+{
+    var logger = loggerFactory.CreateLogger("DatabaseHealth");
+    try
+    {
+        if (await db.Database.CanConnectAsync(cancellationToken))
+            return Results.Ok(new { status = "ready" });
+
+        logger.LogWarning("La comprobación de disponibilidad de PostgreSQL ha fallado.");
+        return Results.Json(new { status = "unavailable" }, statusCode: StatusCodes.Status503ServiceUnavailable);
+    }
+    catch (Exception exception)
+    {
+        logger.LogWarning(exception, "No se ha podido comprobar la disponibilidad de PostgreSQL.");
+        return Results.Json(new { status = "unavailable" }, statusCode: StatusCodes.Status503ServiceUnavailable);
+    }
+}
 
 static void MapHomeResource<TEntity,TRequest>(RouteGroupBuilder group, string route, Func<AppDbContext,DbSet<TEntity>> set, Action<TEntity,TRequest,Guid> fill) where TEntity : HomeEntity, new()
 {
@@ -124,9 +971,111 @@ static void MapHomeResource<TEntity,TRequest>(RouteGroupBuilder group, string ro
     group.MapPost(route, async (Guid homeId, TRequest input, ClaimsPrincipal p, AppDbContext db) => { if (!await db.HomeMembers.AnyAsync(x => x.HomeId == homeId && x.UserId == p.UserId())) return Results.Forbid(); var entity = new TEntity { HomeId = homeId }; fill(entity,input,p.UserId()); set(db).Add(entity); await db.SaveChangesAsync(); return Results.Created($"{route}/{entity.Id}",entity); });
 }
 static Task<bool> IsMember(AppDbContext db, Guid homeId, Guid userId) => db.HomeMembers.AnyAsync(x => x.HomeId == homeId && x.UserId == userId);
+static bool IsSerializationFailure(Exception exception)
+{
+    for(var current=exception;current is not null;current=current.InnerException)
+        if(current is PostgresException { SqlState: PostgresErrorCodes.SerializationFailure })return true;
+    return false;
+}
+static DateOnly HomeDate(string timeZoneId){try{return DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(DateTimeOffset.UtcNow,TimeZoneInfo.FindSystemTimeZoneById(timeZoneId)).DateTime);}catch(TimeZoneNotFoundException){return DateOnly.FromDateTime(DateTime.UtcNow);}catch(InvalidTimeZoneException){return DateOnly.FromDateTime(DateTime.UtcNow);}}
+static object AttachmentDto(IssueAttachment attachment) => new { attachment.Id,attachment.OriginalFileName,attachment.ContentType,attachment.Size,attachment.CreatedById,attachment.CreatedAt,downloadUrl=$"/api/homes/{attachment.HomeId}/issues/{attachment.IssueId}/attachments/{attachment.Id}" };
+static string AttachmentPath(string root, IssueAttachment attachment) => Path.Combine(root, attachment.HomeId.ToString("N"), attachment.IssueId.ToString("N"), Path.GetFileName(attachment.StoredFileName));
+static object DocumentDto(SharedDocument document, bool canManage) => new { document.Id,document.HomeId,document.CreatedById,document.CreatedAt,document.Title,document.Description,document.OriginalFileName,document.ContentType,document.Size,document.IsPrivate,allowedUserIds=document.Permissions.Select(x=>x.UserId).ToArray(),canManage,downloadUrl=$"/api/homes/{document.HomeId}/documents/{document.Id}/download" };
+static object InvitationDto(HomeInvitation invitation) => new { invitation.Id,invitation.Email,invitation.Token,invitation.ExpiresAt,inviteUrl=$"homemanager://invite?token={Uri.EscapeDataString(invitation.Token)}" };
+static string DocumentPath(string root, SharedDocument document) => Path.Combine(root, document.HomeId.ToString("N"), document.Id.ToString("N"), Path.GetFileName(document.StoredFileName));
+static object ReminderDto(Reminder reminder) => new { reminder.Id,reminder.TargetType,reminder.TargetId,reminder.Title,reminder.ScheduledAt,reminder.SentAt,reminder.DeliveryAttempts,reminder.LastError };
+static object ProductDto(Product product) => new { product.Id,product.HomeId,product.CreatedById,product.CreatedAt,product.Name,product.Quantity,product.Unit,product.MinimumQuantity,product.Location,product.Barcode };
+static string? NormalizeBarcode(string? value){var barcode=value?.Trim();return string.IsNullOrWhiteSpace(barcode)||barcode.Length>128?null:barcode;}
+static bool IsValidCorrelationId(string? value) => value is { Length: > 0 and <= 64 }
+    && value.All(character => char.IsAsciiLetterOrDigit(character) || character is '-' or '_' or '.');
+static CreatedRefreshToken CreateRefreshToken(Guid userId, Guid? familyId, int refreshTokenDays)
+{
+    var rawToken = Base64UrlEncoder.Encode(RandomNumberGenerator.GetBytes(64));
+    return new CreatedRefreshToken(rawToken, new RefreshToken
+    {
+        UserId = userId,
+        FamilyId = familyId ?? Guid.NewGuid(),
+        TokenHash = HashOpaqueToken(rawToken),
+        ExpiresAt = DateTimeOffset.UtcNow.AddDays(refreshTokenDays)
+    });
+}
+static string HashOpaqueToken(string token) =>
+    Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(token)));
+static object CreateAuthResponse(User user, string refreshToken, string jwtKey, int accessTokenMinutes)
+{
+    var claims = new[]
+    {
+        new Claim(JwtRegisteredClaimNames.Sub, user.Id.ToString()),
+        new Claim(JwtRegisteredClaimNames.Email, user.Email),
+        new Claim("ver", user.TokenVersion.ToString())
+    };
+    var expiresAt = DateTime.UtcNow.AddMinutes(accessTokenMinutes);
+    var token = new JwtSecurityToken(
+        "HomeManager", "HomeManager.Mobile", claims, expires: expiresAt,
+        signingCredentials: new SigningCredentials(
+            new SymmetricSecurityKey(Encoding.UTF8.GetBytes(jwtKey)), SecurityAlgorithms.HmacSha256));
+    return new
+    {
+        accessToken = new JwtSecurityTokenHandler().WriteToken(token),
+        refreshToken,
+        expiresIn = accessTokenMinutes * 60,
+        user = new { user.Id, user.Name, user.Email }
+    };
+}
+static async Task DeleteHomesDataAsync(AppDbContext db, Guid[] homeIds, CancellationToken cancellationToken)
+{
+    await db.Reminders.Where(x => homeIds.Contains(x.HomeId)).ExecuteDeleteAsync(cancellationToken);
+    await db.DocumentPermissions.Where(x => homeIds.Contains(x.HomeId)).ExecuteDeleteAsync(cancellationToken);
+    await db.Documents.Where(x => homeIds.Contains(x.HomeId)).ExecuteDeleteAsync(cancellationToken);
+    await db.IssueAttachments.Where(x => homeIds.Contains(x.HomeId)).ExecuteDeleteAsync(cancellationToken);
+    await db.HouseholdIssues.Where(x => homeIds.Contains(x.HomeId)).ExecuteDeleteAsync(cancellationToken);
+    await db.ShoppingListItems.Where(x => homeIds.Contains(x.ShoppingList.HomeId)).ExecuteDeleteAsync(cancellationToken);
+    await db.ShoppingLists.Where(x => homeIds.Contains(x.HomeId)).ExecuteDeleteAsync(cancellationToken);
+    await db.InventoryBatches.Where(x => homeIds.Contains(x.HomeId)).ExecuteDeleteAsync(cancellationToken);
+    await db.InventoryMovements.Where(x => homeIds.Contains(x.HomeId)).ExecuteDeleteAsync(cancellationToken);
+    await db.RecipeIngredients.Where(x => homeIds.Contains(x.Recipe.HomeId)).ExecuteDeleteAsync(cancellationToken);
+    await db.Meals.Where(x => homeIds.Contains(x.HomeId)).ExecuteDeleteAsync(cancellationToken);
+    await db.Recipes.Where(x => homeIds.Contains(x.HomeId)).ExecuteDeleteAsync(cancellationToken);
+    await db.Products.Where(x => homeIds.Contains(x.HomeId)).ExecuteDeleteAsync(cancellationToken);
+    await db.TaskChecklistItems.Where(x => homeIds.Contains(x.Task.HomeId)).ExecuteDeleteAsync(cancellationToken);
+    await db.Tasks.Where(x => homeIds.Contains(x.HomeId)).ExecuteDeleteAsync(cancellationToken);
+    await db.Events.Where(x => homeIds.Contains(x.HomeId)).ExecuteDeleteAsync(cancellationToken);
+    await db.HomeInvitations.Where(x => homeIds.Contains(x.HomeId)).ExecuteDeleteAsync(cancellationToken);
+    await db.HomeMembers.Where(x => homeIds.Contains(x.HomeId)).ExecuteDeleteAsync(cancellationToken);
+    await db.Homes.Where(x => homeIds.Contains(x.Id)).ExecuteDeleteAsync(cancellationToken);
+}
+static void TryDeleteHomeStorage(string root, Guid homeId, ILogger logger)
+{
+    try
+    {
+        var resolvedRoot = Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        var directory = Path.GetFullPath(Path.Combine(root, homeId.ToString("N")));
+        if (!directory.StartsWith(resolvedRoot, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("La ruta del hogar queda fuera del almacenamiento privado.");
+        if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true);
+    }
+    catch (Exception exception)
+    {
+        logger.LogError(exception, "No se pudo borrar el almacenamiento privado del hogar {HomeId}.", homeId);
+    }
+}
+static void TryDeleteFileAndEmptyParent(string path, ILogger logger)
+{
+    try
+    {
+        if (File.Exists(path)) File.Delete(path);
+        var directory = Path.GetDirectoryName(path);
+        if (directory is not null && Directory.Exists(directory) && !Directory.EnumerateFileSystemEntries(directory).Any())
+            Directory.Delete(directory);
+    }
+    catch (Exception exception)
+    {
+        logger.LogError(exception, "No se pudo borrar el archivo privado {Path}.", path);
+    }
+}
 public partial class Program { }
-public record RegisterRequest(string Name,string Email,string Password); public record LoginRequest(string Email,string Password); public record CreateHomeRequest(string Name,string? TimeZone); public record InviteRequest(string Email);
-public record CreateTaskRequest(string Title,string? Description,DateTimeOffset? DueAt,string? Priority,Guid? AssignedUserId,string[]? Checklist); public record UpdateTaskRequest(string? Title,string? Description,DateTimeOffset? DueAt,string? Priority,string? Status,Guid? AssignedUserId); public record AddChecklistItemRequest(string Title); public record ToggleChecklistItemRequest(bool IsCompleted); public record CreateEventRequest(string Title,DateTimeOffset StartsAt,DateTimeOffset? EndsAt,bool IsPrivate=false); public record CreateMealRequest(string Title,string MealType,DateOnly PlannedFor,Guid? RecipeId=null); public record CreateProductRequest(string Name,decimal Quantity,string Unit,decimal MinimumQuantity,string? Location); public record CreateShoppingListRequest(string Name); public record RecipeIngredientRequest(string Name,decimal Quantity,string Unit,Guid? ProductId); public record CreateRecipeRequest(string Name,string? Description,int Servings,int PreparationMinutes,RecipeIngredientRequest[] Ingredients); public record InventoryMovementRequest(decimal QuantityDelta,string Reason,string IdempotencyKey); public record CreateShoppingItemRequest(string Name,decimal Quantity,string Unit,Guid? ProductId); public record UpdateShoppingItemRequest(bool IsPurchased,decimal? ActualPrice); public record ReceiveShoppingListRequest(string IdempotencyKey); public record CreateIssueRequest(string Title,string? Description,string? Location,string? Priority,Guid? AssignedUserId); public record UpdateIssueRequest(string? Status,Guid? AssignedUserId);
+public record CreatedRefreshToken(string RawToken, RefreshToken Entity); public record RegisterRequest(string Name,string Email,string Password); public record LoginRequest(string Email,string Password); public record RefreshSessionRequest(string RefreshToken); public record PasswordResetRequest(string Email); public record PasswordResetConfirmRequest(string Token,string NewPassword); public record UpdateProfileRequest(string Name,string Email,string CurrentPassword); public record ChangePasswordRequest(string CurrentPassword,string NewPassword); public record DeleteAccountRequest(string Password,string Confirmation); public record CreateHomeRequest(string Name,string? TimeZone); public record InviteRequest(string Email); public record UpdateMemberRoleRequest(string Role); public record PushDeviceRequest(string ExpoPushToken,string Platform); public record CreateReminderRequest(string TargetType,Guid TargetId,DateTimeOffset ScheduledAt,string IdempotencyKey);
+public record CreateTaskRequest(string Title,string? Description,DateTimeOffset? DueAt,string? Priority,Guid? AssignedUserId,string[]? Checklist); public record UpdateTaskRequest(string? Title,string? Description,DateTimeOffset? DueAt,string? Priority,string? Status,Guid? AssignedUserId); public record AddChecklistItemRequest(string Title); public record ToggleChecklistItemRequest(bool IsCompleted); public record CreateEventRequest(string Title,DateTimeOffset StartsAt,DateTimeOffset? EndsAt,bool IsPrivate=false); public record CreateMealRequest(string Title,string MealType,DateOnly PlannedFor,Guid? RecipeId=null); public record CreateProductRequest(string Name,decimal Quantity,string Unit,decimal MinimumQuantity,string? Location,string? Barcode=null); public record AssignBarcodeRequest(string Barcode); public record CreateShoppingListRequest(string Name); public record RecipeIngredientRequest(string Name,decimal Quantity,string Unit,Guid? ProductId); public record CreateRecipeRequest(string Name,string? Description,int Servings,int PreparationMinutes,RecipeIngredientRequest[] Ingredients); public record InventoryMovementRequest(decimal QuantityDelta,string Reason,string IdempotencyKey); public record CreateInventoryBatchRequest(decimal Quantity,DateOnly ExpiresOn,string? LotCode,string? Location,string IdempotencyKey); public record ConsumeInventoryBatchRequest(decimal Quantity,string IdempotencyKey); public record CreateShoppingItemRequest(string Name,decimal Quantity,string Unit,Guid? ProductId); public record UpdateShoppingItemRequest(bool IsPurchased,decimal? ActualPrice); public record ReceiveShoppingListRequest(string IdempotencyKey); public record CreateIssueRequest(string Title,string? Description,string? Location,string? Priority,Guid? AssignedUserId); public record UpdateIssueRequest(string? Status,Guid? AssignedUserId); public record UpdateDocumentAccessRequest(bool IsPrivate,Guid[] AllowedUserIds);
 static class ClaimsExtensions
 {
     public static Guid UserId(this ClaimsPrincipal principal)

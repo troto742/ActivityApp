@@ -1,0 +1,98 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
+using System.Text.Json;
+
+namespace HomeManager.Api.IntegrationTests;
+
+[Collection("Api")]
+public sealed class HomeIsolationAndInventoryTests(ApiFixture fixture)
+{
+    [Fact]
+    public async Task Products_AreIsolatedBetweenHomes()
+    {
+        var first = await CreateUserAndHome("isolation-a");
+        var second = await CreateUserAndHome("isolation-b");
+        await Send(first.Token, HttpMethod.Post, $"/api/homes/{first.HomeId}/products", new
+        {
+            name = "Producto privado", quantity = 1, unit = "unidad", minimumQuantity = 0
+        });
+
+        var forbidden = await Send(second.Token, HttpMethod.Get, $"/api/homes/{first.HomeId}/products");
+        var ownProducts = await Send(first.Token, HttpMethod.Get, $"/api/homes/{first.HomeId}/products");
+
+        Assert.Equal(HttpStatusCode.Forbidden, forbidden.StatusCode);
+        ownProducts.EnsureSuccessStatusCode();
+        var items = await ownProducts.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Single(items.EnumerateArray());
+    }
+
+    [Fact]
+    public async Task InventoryMovement_WithSameIdempotencyKey_IsAppliedOnce()
+    {
+        var account = await CreateUserAndHome("idempotency");
+        var productResponse = await Send(account.Token, HttpMethod.Post, $"/api/homes/{account.HomeId}/products", new
+        {
+            name = "Arroz", quantity = 0, unit = "kg", minimumQuantity = 0
+        });
+        var product = await productResponse.Content.ReadFromJsonAsync<JsonElement>();
+        var productId = product.GetProperty("id").GetGuid();
+        var body = new { quantityDelta = 1, reason = "Test", idempotencyKey = $"test-{Guid.NewGuid():N}" };
+
+        var first = await Send(account.Token, HttpMethod.Post, $"/api/homes/{account.HomeId}/products/{productId}/movements", body);
+        var repeated = await Send(account.Token, HttpMethod.Post, $"/api/homes/{account.HomeId}/products/{productId}/movements", body);
+        var products = await Send(account.Token, HttpMethod.Get, $"/api/homes/{account.HomeId}/products");
+        var items = await products.Content.ReadFromJsonAsync<JsonElement>();
+
+        Assert.Equal(HttpStatusCode.Created, first.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, repeated.StatusCode);
+        Assert.Equal(1m, items.EnumerateArray().Single().GetProperty("quantity").GetDecimal());
+    }
+
+    [Fact]
+    public async Task ConcurrentWithdrawals_DoNotCreateNegativeStock()
+    {
+        var account = await CreateUserAndHome("concurrency");
+        var productResponse = await Send(account.Token, HttpMethod.Post, $"/api/homes/{account.HomeId}/products", new
+        {
+            name = "Leche", quantity = 1, unit = "unidad", minimumQuantity = 0
+        });
+        var product = await productResponse.Content.ReadFromJsonAsync<JsonElement>();
+        var productId = product.GetProperty("id").GetGuid();
+        var path = $"/api/homes/{account.HomeId}/products/{productId}/movements";
+
+        var responses = await Task.WhenAll(
+            Send(account.Token, HttpMethod.Post, path, new { quantityDelta = -1, reason = "Test", idempotencyKey = $"a-{Guid.NewGuid():N}" }),
+            Send(account.Token, HttpMethod.Post, path, new { quantityDelta = -1, reason = "Test", idempotencyKey = $"b-{Guid.NewGuid():N}" }));
+        var products = await Send(account.Token, HttpMethod.Get, $"/api/homes/{account.HomeId}/products");
+        var items = await products.Content.ReadFromJsonAsync<JsonElement>();
+
+        Assert.Single(responses, response => response.IsSuccessStatusCode);
+        Assert.DoesNotContain(responses, response => response.StatusCode == HttpStatusCode.InternalServerError);
+        Assert.Equal(0m, items.EnumerateArray().Single().GetProperty("quantity").GetDecimal());
+    }
+
+    private async Task<(string Token, Guid HomeId)> CreateUserAndHome(string prefix)
+    {
+        var unique = Guid.NewGuid().ToString("N");
+        var email = $"{prefix}-{unique}@example.test";
+        const string password = "Integration-test-123!";
+        (await fixture.Client.PostAsJsonAsync("/api/auth/register", new { name = prefix, email, password })).EnsureSuccessStatusCode();
+        var loginResponse = await fixture.Client.PostAsJsonAsync("/api/auth/login", new { email, password });
+        loginResponse.EnsureSuccessStatusCode();
+        var login = await loginResponse.Content.ReadFromJsonAsync<JsonElement>();
+        var token = login.GetProperty("accessToken").GetString()!;
+        var homeResponse = await Send(token, HttpMethod.Post, "/api/homes", new { name = prefix, timeZone = "Europe/Madrid" });
+        homeResponse.EnsureSuccessStatusCode();
+        var home = await homeResponse.Content.ReadFromJsonAsync<JsonElement>();
+        return (token, home.GetProperty("id").GetGuid());
+    }
+
+    private async Task<HttpResponseMessage> Send(string token, HttpMethod method, string path, object? body = null)
+    {
+        using var request = new HttpRequestMessage(method, path);
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        if (body is not null) request.Content = JsonContent.Create(body);
+        return await fixture.Client.SendAsync(request);
+    }
+}

@@ -1,25 +1,60 @@
 {
   "expo": {
-    "name": "mobile",
-    "slug": "mobile",
+    "name": "Home Manager",
+    "slug": "home-manager",
+    "description": "Organización doméstica compartida para tareas, agenda, inventario, compras y documentos.",
     "version": "1.0.0",
+    "scheme": "homemanager",
     "orientation": "portrait",
-    "icon": "./assets/icon.png",
+    "icon": "./assets/home-manager-icon.png",
     "userInterfaceStyle": "light",
+    "backgroundColor": "#F7F5EF",
+    "primaryColor": "#18392B",
+    "runtimeVersion": {
+      "policy": "appVersion"
+    },
     "ios": {
-      "supportsTablet": true
+      "supportsTablet": true,
+      "bundleIdentifier": "com.oscar.homemanager",
+      "buildNumber": "1"
     },
     "android": {
+      "package": "com.oscar.homemanager",
+      "versionCode": 1,
       "adaptiveIcon": {
-        "backgroundColor": "#E6F4FE",
-        "foregroundImage": "./assets/android-icon-foreground.png",
-        "backgroundImage": "./assets/android-icon-background.png",
-        "monochromeImage": "./assets/android-icon-monochrome.png"
+        "backgroundColor": "#F7F5EF",
+        "foregroundImage": "./assets/home-manager-mark.png"
       },
       "predictiveBackGestureEnabled": false
     },
     "web": {
-      "favicon": "./assets/favicon.png"
-    }
+      "favicon": "./assets/home-manager-icon.png"
+    },
+    "plugins": [
+      "expo-sharing",
+      "expo-router",
+      [
+        "expo-notifications",
+        {
+          "color": "#4C8B6B"
+        }
+      ],
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Permite que Home Manager use la cámara para escanear códigos de productos.",
+          "recordAudioAndroid": false,
+          "barcodeScannerEnabled": true
+        }
+      ],
+      [
+        "expo-splash-screen",
+        {
+          "backgroundColor": "#F7F5EF",
+          "image": "./assets/home-manager-mark.png",
+          "imageWidth": 220
+        }
+      ]
+    ]
   }
 }
