@@ -44,6 +44,8 @@ Este documento recoge los cambios relevantes de Home Manager. Se mantiene siguie
 
 - El README enlaza ahora al registro de cambios.
 - Las dependencias transitivas se actualizaron sin cambios incompatibles, eliminando el aviso crítico de `npm audit`.
+- El estado del proyecto identifica la Fase 4 como completada y la Fase 5 como cierre técnico, sin presentar fases ya terminadas como trabajo activo.
+- El README señala el despliegue HTTPS y los builds firmados como siguiente hito externo y enlaza su procedimiento.
 
 ### Corregido
 
