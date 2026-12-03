@@ -53,9 +53,9 @@ export function HomeSwitcher({
 }
 
 const styles = StyleSheet.create({
-  container: { marginBottom: 8 },
+  container: { marginBottom: 18 },
   label: {
-    color: "#69776F",
+    color: "#8B778F",
     fontSize: 11,
     fontWeight: "800",
     letterSpacing: 1.2,
@@ -65,21 +65,21 @@ const styles = StyleSheet.create({
   option: {
     minHeight: 44,
     justifyContent: "center",
-    borderRadius: 14,
+    borderRadius: 18,
     borderWidth: 1,
-    borderColor: "#D8DED9",
+    borderColor: "#E9DDEB",
     paddingHorizontal: 14,
-    backgroundColor: "#FFF",
+    backgroundColor: "#FFFDFE",
   },
-  selectedOption: { borderColor: "#2F6A4F", backgroundColor: "#DDEBE2" },
-  optionText: { color: "#526159", fontWeight: "700" },
-  selectedText: { color: "#18392B" },
+  selectedOption: { borderColor: "#B696C9", backgroundColor: "#EADCF3" },
+  optionText: { color: "#766779", fontWeight: "700" },
+  selectedText: { color: "#4B3954" },
   createOption: {
     minHeight: 44,
     justifyContent: "center",
-    borderRadius: 14,
+    borderRadius: 18,
     paddingHorizontal: 14,
-    backgroundColor: "#E9E7DF",
+    backgroundColor: "#F6E4ED",
   },
-  createText: { color: "#405148", fontWeight: "800" },
+  createText: { color: "#785779", fontWeight: "800" },
 });

@@ -47,9 +47,11 @@ Este documento recoge los cambios relevantes de Home Manager. Se mantiene siguie
 - Las dependencias transitivas se actualizaron sin cambios incompatibles, eliminando el aviso crítico de `npm audit`.
 - El estado del proyecto identifica la Fase 4 como completada y la Fase 5 como cierre técnico, sin presentar fases ya terminadas como trabajo activo.
 - El README señala el despliegue HTTPS y los builds firmados como siguiente hito externo y enlaza su procedimiento.
+- La pantalla principal estrena una identidad pastel rosada y lila, una cabecera con mayor jerarquía, navegación adaptable y un estado vacío más cálido.
 
 ### Corregido
 
+- Los accesos rápidos y las cinco secciones principales se ajustan ahora en varias filas para evitar textos y botones cortados en pantallas estrechas.
 - Las sesiones caducadas o revocadas eliminan ahora el token local, limpian la caché y devuelven al acceso en vez de dejar la aplicación intentando reconectar indefinidamente.
 - El backend acepta Expo web desde cualquier puerto local de desarrollo, incluido el 8082 que Metro propone cuando el 8081 está ocupado.
 - TypeScript ignora las carpetas de exportación web para que su regeneración no interfiera con la comprobación de tipos.
