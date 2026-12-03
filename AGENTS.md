@@ -2,7 +2,7 @@
 
 ## Estado actual
 
-El proyecto ha completado la **Fase 4: funciones complementarias** y el cierre técnico de la **Fase 5: calidad y publicación**. El repositorio está preparado para despliegue y builds; quedan únicamente operaciones externas con las cuentas de hosting, Expo, Apple y Google.
+El proyecto ha completado la **Fase 4: funciones complementarias** y el cierre técnico de la **Fase 5: calidad y publicación**. El proyecto móvil ya está vinculado a Expo/EAS y el repositorio está preparado para despliegue y builds; quedan operaciones externas de hosting, firma, pruebas físicas y publicación con Apple y Google.
 
 Fecha de actualización: 3 de diciembre de 2026.
 
@@ -109,7 +109,7 @@ Implementado en esta fase:
 
 Siguiente trabajo recomendado, en este orden:
 
-1. Vincular el proyecto con la cuenta Expo y configurar la URL HTTPS de producción.
+1. Desplegar la API y configurar su URL HTTPS en los entornos preview y production de EAS.
 2. Ejecutar builds internos Android/iOS y completar pruebas en dispositivos físicos.
 3. Crear las fichas de Google Play y App Store Connect y realizar el envío a pruebas cerradas.
 

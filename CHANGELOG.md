@@ -13,6 +13,7 @@ Este documento recoge los cambios relevantes de Home Manager. Se mantiene siguie
 - Guía de operación, retención, cifrado y comprobación periódica de las copias.
 - Identidad visual propia de Home Manager para icono, splash y Android adaptive icon.
 - Identificadores Android/iOS, perfiles Expo Build y envío controlado a tiendas mediante `eas.json`.
+- Proyecto móvil vinculado a `@pingus2000/home-manager` con su identificador EAS real y verificable.
 - Development build con `expo-dev-client` y preflight automatizado para publicación móvil.
 - Guía de publicación, pruebas internas, firma y requisitos pendientes de las cuentas de Apple, Google y Expo.
 - Eliminación de cuenta dentro de la app con reautenticación, confirmación destructiva y revocación inmediata del JWT.

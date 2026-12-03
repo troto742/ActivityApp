@@ -55,6 +55,12 @@
           "imageWidth": 220
         }
       ]
-    ]
+    ],
+    "extra": {
+      "eas": {
+        "projectId": "bb13b72a-edc8-49a2-af8d-2886e73ea316"
+      }
+    },
+    "owner": "pingus2000"
   }
 }
