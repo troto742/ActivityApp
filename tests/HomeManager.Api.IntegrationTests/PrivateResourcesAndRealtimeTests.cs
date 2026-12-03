@@ -1,0 +1,203 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
+using System.Text;
+using System.Text.Json;
+using Microsoft.AspNetCore.SignalR;
+using Microsoft.AspNetCore.SignalR.Client;
+
+namespace HomeManager.Api.IntegrationTests;
+
+[Collection("Api")]
+public sealed class PrivateResourcesAndRealtimeTests(ApiFixture fixture)
+{
+    [Theory]
+    [InlineData("tasks")]
+    [InlineData("issues")]
+    [InlineData("shopping-lists")]
+    public async Task SharedCollections_RejectMembersFromAnotherHome(string resource)
+    {
+        var owner = await Register($"{resource}-owner");
+        var outsider = await Register($"{resource}-outsider");
+        var protectedHomeId = await CreateHome(owner.Token, "Hogar protegido");
+        await CreateHome(outsider.Token, "Otro hogar");
+
+        var response = await Send(outsider.Token, HttpMethod.Get, $"/api/homes/{protectedHomeId}/{resource}");
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task InventoryBatches_RejectMembersFromAnotherHome()
+    {
+        var owner = await Register("batch-owner");
+        var outsider = await Register("batch-outsider");
+        var homeId = await CreateHome(owner.Token, "Lotes");
+        await CreateHome(outsider.Token, "Otro hogar");
+        var productResponse = await SendJson(owner.Token, HttpMethod.Post, $"/api/homes/{homeId}/products", new
+        {
+            name = "Yogur", quantity = 0, unit = "unidad", minimumQuantity = 0
+        });
+        var productId = (await productResponse.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        var created = await SendJson(owner.Token, HttpMethod.Post, $"/api/homes/{homeId}/products/{productId}/batches", new
+        {
+            quantity = 4, expiresOn = DateOnly.FromDateTime(DateTime.UtcNow.AddDays(5)), idempotencyKey = $"batch-{Guid.NewGuid():N}"
+        });
+        created.EnsureSuccessStatusCode();
+
+        var response = await Send(outsider.Token, HttpMethod.Get, $"/api/homes/{homeId}/products/{productId}/batches");
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task IssueAttachments_RejectMembersFromAnotherHome()
+    {
+        var owner = await Register("attachment-owner");
+        var outsider = await Register("attachment-outsider");
+        var homeId = await CreateHome(owner.Token, "Adjuntos");
+        await CreateHome(outsider.Token, "Otro hogar");
+        var issueResponse = await SendJson(owner.Token, HttpMethod.Post, $"/api/homes/{homeId}/issues", new
+        {
+            title = "Humedad", priority = "Normal"
+        });
+        var issueId = (await issueResponse.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        using var upload = new MultipartFormDataContent();
+        var file = new ByteArrayContent(Encoding.UTF8.GetBytes("informe"));
+        file.Headers.ContentType = new MediaTypeHeaderValue("text/plain");
+        upload.Add(file, "file", "informe.txt");
+        var uploaded = await Send(owner.Token, HttpMethod.Post, $"/api/homes/{homeId}/issues/{issueId}/attachments", upload);
+        uploaded.EnsureSuccessStatusCode();
+        var attachmentId = (await uploaded.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+
+        var response = await Send(outsider.Token, HttpMethod.Get, $"/api/homes/{homeId}/issues/{issueId}/attachments/{attachmentId}");
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task PrivateDocument_IsHiddenUntilOwnerGrantsAccess()
+    {
+        var owner = await Register("document-owner");
+        var member = await Register("document-member");
+        var homeId = await CreateHome(owner.Token, "Documentos");
+        await AddMember(homeId, owner.Token, member);
+
+        using var upload = new MultipartFormDataContent();
+        upload.Add(new StringContent("Contrato privado"), "title");
+        upload.Add(new StringContent("true"), "isPrivate");
+        var file = new ByteArrayContent(Encoding.UTF8.GetBytes("%PDF-1.4 test"));
+        file.Headers.ContentType = new MediaTypeHeaderValue("application/pdf");
+        upload.Add(file, "file", "contrato.pdf");
+        var created = await Send(owner.Token, HttpMethod.Post, $"/api/homes/{homeId}/documents", upload);
+        created.EnsureSuccessStatusCode();
+        var document = await created.Content.ReadFromJsonAsync<JsonElement>();
+        var documentId = document.GetProperty("id").GetGuid();
+
+        var hidden = await Send(member.Token, HttpMethod.Get, $"/api/homes/{homeId}/documents");
+        Assert.Empty((await hidden.Content.ReadFromJsonAsync<JsonElement>()).EnumerateArray());
+
+        var access = await SendJson(owner.Token, HttpMethod.Put, $"/api/homes/{homeId}/documents/{documentId}/access", new
+        {
+            isPrivate = true, allowedUserIds = new[] { member.UserId }
+        });
+        access.EnsureSuccessStatusCode();
+        var visible = await Send(member.Token, HttpMethod.Get, $"/api/homes/{homeId}/documents");
+        Assert.Single((await visible.Content.ReadFromJsonAsync<JsonElement>()).EnumerateArray());
+    }
+
+    [Fact]
+    public async Task Reminders_ArePersonalInsideSharedHome()
+    {
+        var first = await Register("reminder-owner");
+        var second = await Register("reminder-member");
+        var homeId = await CreateHome(first.Token, "Recordatorios");
+        await AddMember(homeId, first.Token, second);
+        var taskResponse = await SendJson(first.Token, HttpMethod.Post, $"/api/homes/{homeId}/tasks", new
+        {
+            title = "Tarea común", priority = "Normal", checklist = Array.Empty<string>()
+        });
+        var task = await taskResponse.Content.ReadFromJsonAsync<JsonElement>();
+        var taskId = task.GetProperty("id").GetGuid();
+        var scheduledAt = DateTimeOffset.UtcNow.AddHours(2);
+        await SendJson(first.Token, HttpMethod.Post, $"/api/homes/{homeId}/reminders", new
+        {
+            targetType = "Task", targetId = taskId, scheduledAt, idempotencyKey = $"first-{Guid.NewGuid():N}"
+        });
+        await SendJson(second.Token, HttpMethod.Post, $"/api/homes/{homeId}/reminders", new
+        {
+            targetType = "Task", targetId = taskId, scheduledAt, idempotencyKey = $"second-{Guid.NewGuid():N}"
+        });
+
+        var firstList = await Send(first.Token, HttpMethod.Get, $"/api/homes/{homeId}/reminders");
+        var secondList = await Send(second.Token, HttpMethod.Get, $"/api/homes/{homeId}/reminders");
+        Assert.Single((await firstList.Content.ReadFromJsonAsync<JsonElement>()).EnumerateArray());
+        Assert.Single((await secondList.Content.ReadFromJsonAsync<JsonElement>()).EnumerateArray());
+    }
+
+    [Fact]
+    public async Task SignalR_NotifiesMembersAndRejectsOutsiders()
+    {
+        var owner = await Register("signalr-owner");
+        var member = await Register("signalr-member");
+        var outsider = await Register("signalr-outsider");
+        var homeId = await CreateHome(owner.Token, "SignalR");
+        await AddMember(homeId, owner.Token, member);
+        await using var ownerConnection = fixture.CreateHubConnection(owner.Token);
+        await using var memberConnection = fixture.CreateHubConnection(member.Token);
+        await using var outsiderConnection = fixture.CreateHubConnection(outsider.Token);
+        await Task.WhenAll(ownerConnection.StartAsync(), memberConnection.StartAsync(), outsiderConnection.StartAsync());
+        await Task.WhenAll(ownerConnection.InvokeAsync("JoinHome", homeId), memberConnection.InvokeAsync("JoinHome", homeId));
+        await Assert.ThrowsAsync<HubException>(() => outsiderConnection.InvokeAsync("JoinHome", homeId));
+        var received = new TaskCompletionSource<HomeChanged>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var subscription = memberConnection.On<HomeChanged>("HomeChanged", message => received.TrySetResult(message));
+
+        var response = await SendJson(owner.Token, HttpMethod.Post, $"/api/homes/{homeId}/issues", new
+        {
+            title = "Fuga", priority = "Urgent"
+        });
+        response.EnsureSuccessStatusCode();
+        var message = await received.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(homeId, message.HomeId);
+        Assert.Equal("issues", message.Resource);
+    }
+
+    private async Task<Account> Register(string name)
+    {
+        var email = $"{name}-{Guid.NewGuid():N}@example.test";
+        const string password = "Integration-test-123!";
+        (await fixture.Client.PostAsJsonAsync("/api/auth/register", new { name, email, password })).EnsureSuccessStatusCode();
+        var response = await fixture.Client.PostAsJsonAsync("/api/auth/login", new { email, password });
+        response.EnsureSuccessStatusCode();
+        var json = await response.Content.ReadFromJsonAsync<JsonElement>();
+        return new Account(json.GetProperty("accessToken").GetString()!, json.GetProperty("user").GetProperty("id").GetGuid(), email);
+    }
+
+    private async Task<Guid> CreateHome(string token, string name)
+    {
+        var response = await SendJson(token, HttpMethod.Post, "/api/homes", new { name, timeZone = "Europe/Madrid" });
+        response.EnsureSuccessStatusCode();
+        return (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+    }
+
+    private async Task AddMember(Guid homeId, string ownerToken, Account member)
+    {
+        var invitation = await SendJson(ownerToken, HttpMethod.Post, $"/api/homes/{homeId}/invitations", new { email = member.Email });
+        var token = (await invitation.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("token").GetString();
+        (await SendJson(member.Token, HttpMethod.Post, $"/api/invitations/{token}/accept", new { })).EnsureSuccessStatusCode();
+    }
+
+    private Task<HttpResponseMessage> SendJson(string token, HttpMethod method, string path, object body) =>
+        Send(token, method, path, JsonContent.Create(body));
+
+    private async Task<HttpResponseMessage> Send(string token, HttpMethod method, string path, HttpContent? content = null)
+    {
+        using var request = new HttpRequestMessage(method, path) { Content = content };
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        return await fixture.Client.SendAsync(request);
+    }
+
+    private sealed record Account(string Token, Guid UserId, string Email);
+    private sealed record HomeChanged(Guid HomeId, string Resource, DateTimeOffset ChangedAt);
+}

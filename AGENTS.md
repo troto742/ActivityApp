@@ -2,9 +2,9 @@
 
 ## Estado actual
 
-El proyecto se encuentra en la **Fase 4: funciones complementarias**, con un primer vertical funcional de incidencias domésticas terminado.
+El proyecto ha completado la **Fase 4: funciones complementarias** y ha iniciado la **Fase 5: calidad y publicación** con pruebas de integración del backend.
 
-Fecha de actualización: 20 de noviembre de 2026.
+Fecha de actualización: 3 de diciembre de 2026.
 
 ## Fases completadas
 
@@ -70,7 +70,6 @@ Implementado:
 Pendiente:
 
 - Editor móvil completo de recetas.
-- Lotes y fechas de caducidad.
 - Categorías y ubicaciones configurables.
 - Reservas de ingredientes.
 - Cálculo de faltantes para menús.
@@ -90,20 +89,67 @@ Implementado en esta fase:
 - Acceso secundario a incidencias, sin añadir una sexta pestaña principal.
 - API de fotografías y archivos asociados a incidencias (subida, listado, descarga y borrado autorizado).
 - Archivos privados acotados por hogar, con límite de 10 MB y tipos permitidos.
+- Interfaz móvil y web para seleccionar, subir, abrir, descargar y borrar adjuntos de incidencias.
+- Documentos compartidos para todo el hogar o restringidos mediante permisos por usuario.
+- Gestión móvil y web de documentos, permisos, descarga y borrado autorizado.
+- Lotes de inventario con cantidad, caducidad, código y ubicación opcionales.
+- Entradas y consumos de lote atómicos e idempotentes, sincronizados con el stock total.
+- Alertas por stock bajo y por lotes caducados o próximos a caducar según la zona horaria del hogar.
+- Acceso secundario a alertas y alta de lotes mediante modal en móvil y web.
+- Recordatorios personales para tareas y eventos, persistentes y cancelables.
+- Registro de dispositivos mediante tokens Expo y entrega push desde un servicio en segundo plano.
+- Notificaciones locales como alternativa cuando aún no existe un proyecto EAS configurado.
+- Cancelación automática de recordatorios pendientes al completar una tarea.
+- Códigos de barras únicos por hogar para productos de inventario.
+- Escáner contextual con cámara, búsqueda manual, creación y vinculación de productos.
+- Entrada rápida de una unidad tras reconocer un producto escaneado.
+- Sincronización en tiempo real con SignalR para los recursos de cada hogar.
+- Hub autenticado con JWT, grupos aislados por hogar y reconexión automática del cliente.
+- Invalidación selectiva de la caché móvil al recibir cambios de otro dispositivo.
+- Cola offline persistente para cambios idempotentes de tareas, inventario, compras, incidencias, documentos y recordatorios.
+- Reintento automático al recuperar Internet, compactación de cambios repetidos y límite de 100 operaciones pendientes.
+- Indicador visible de cambios pendientes y limpieza segura de la cola al cerrar sesión.
 
 Siguiente trabajo recomendado, en este orden:
 
-1. Restaurar el checkout de `apps/mobile` y completar allí la interfaz de adjuntos de incidencias.
-2. Documentos compartidos con permisos privados por hogar y usuario.
-3. Alertas de stock bajo y caducidad.
-4. Notificaciones push y recordatorios.
-5. Escaneo de códigos de barras.
-6. SignalR para actualizaciones entre dispositivos.
-7. Cola offline e idempotencia del cliente.
+1. Preparar copias de seguridad y recuperación verificable.
+2. Preparar publicación Android/iOS.
 
 ## Fase 5 — Calidad y publicación
 
-Todavía no iniciada.
+Iniciada.
+
+Implementado:
+
+- Proyecto xUnit de integración incluido en `HomeManager.sln`.
+- PostgreSQL 17 efímero mediante Testcontainers, sin usar la base local.
+- Aplicación automática de migraciones antes de las pruebas.
+- Prueba de aislamiento de productos entre hogares.
+- Prueba de idempotencia de movimientos de inventario.
+- Prueba de retiradas concurrentes y prevención de stock negativo.
+- Conversión de conflictos de serialización concurrente en respuesta HTTP 409.
+- Pruebas de aislamiento de tareas e incidencias entre hogares.
+- Prueba de documentos privados ocultos y concesión explícita de acceso.
+- Prueba de recordatorios personales entre miembros del mismo hogar.
+- Prueba multiusuario de SignalR con recepción entre miembros y rechazo de usuarios externos.
+- Jest configurado con `jest-expo` para pruebas del cliente.
+- Cola offline extraída a un módulo comprobable con persistencia, compactación y vaciado secuencial.
+- Pruebas unitarias de restauración, compactación, reintento y descarte de errores permanentes de la cola offline.
+- Pruebas de aislamiento para listas de compra, lotes de inventario y adjuntos de incidencias.
+- Botones reutilizables con nombre, rol, estado ocupado y estado deshabilitado accesibles.
+- Roles y estados para pestañas, tareas, checklists y selectores de estado.
+- Etiquetas para acceso, cierre de sesión, accesos secundarios, navegación y cierre de modales.
+- Regiones dinámicas para anunciar conexión en directo y operaciones offline pendientes.
+- Objetivos táctiles mínimos de 44 puntos en controles principales.
+- Diseño adaptable al ancho de ventana y al escalado de texto del sistema.
+- Pruebas con React Native Testing Library para semántica y estados de los botones.
+- Validación obligatoria de la clave JWT y rechazo de la clave de desarrollo en producción.
+- Limitación por dirección IP de los intentos de registro e inicio de sesión.
+- Validación defensiva de nombre, correo y longitud de contraseña en el registro.
+- Respuestas `Problem Details` para errores internos sin filtrar detalles sensibles.
+- Identificador de correlación por petición, registro estructurado de estado y latencia y cabeceras HTTP defensivas.
+- Comprobaciones separadas de proceso vivo y disponibilidad real de PostgreSQL.
+- Pruebas de integración para salud, cabeceras, correlación, validación y límite de autenticación.
 
 Debe incluir:
 
@@ -151,6 +197,7 @@ npx expo start --web --clear
 - Mantener Inicio, Agenda, Tareas, Menú e Inventario como navegación principal. Compras, incidencias, documentos y configuración deben ser accesos secundarios o contextuales.
 - No presentar funciones pendientes mediante botones decorativos o datos simulados.
 - Al añadir entidades, generar y aplicar una migración de EF Core.
+- Actualizar `CHANGELOG.md` en cada bloque de trabajo. Anotar los cambios bajo `Cambios sin publicar` antes de entregar, usando las categorías Añadido, Cambiado, Corregido, Seguridad, Eliminado u Obsoleto según corresponda.
 - Antes de entregar cambios, ejecutar:
 
 ```powershell

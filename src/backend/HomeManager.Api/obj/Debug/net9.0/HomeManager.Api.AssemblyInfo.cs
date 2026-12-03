@@ -13,7 +13,7 @@ using System.Reflection;
 [assembly: System.Reflection.AssemblyCompanyAttribute("HomeManager.Api")]
 [assembly: System.Reflection.AssemblyConfigurationAttribute("Debug")]
 [assembly: System.Reflection.AssemblyFileVersionAttribute("1.0.0.0")]
-[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+43c79eea66484ccc11a40014f557be51b8e6d631")]
+[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+bdbd1a3d167c9b85f1437c5cd928aa8ffc20a1e9")]
 [assembly: System.Reflection.AssemblyProductAttribute("HomeManager.Api")]
 [assembly: System.Reflection.AssemblyTitleAttribute("HomeManager.Api")]
 [assembly: System.Reflection.AssemblyVersionAttribute("1.0.0.0")]
