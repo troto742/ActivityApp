@@ -14,17 +14,17 @@ La aplicación usa Expo SDK 58 y Continuous Native Generation. `android/` e `ios
 
 Los identificadores de Android e iOS deben confirmarse antes de crear la primera ficha en las tiendas; después no deben cambiarse.
 
-## Configuración inicial de Expo
+## Proyecto Expo/EAS
 
-Todos los comandos Expo Build deben ejecutarse desde `apps/mobile`, no desde la raíz del monorepositorio:
+El proyecto está vinculado a `@pingus2000/home-manager` mediante el `projectId` real guardado en `app.json`. Puede comprobarse desde `apps/mobile`:
 
 ```powershell
 cd apps/mobile
 npx eas-cli@latest login
-npx eas-cli@latest init
+npx eas-cli@latest project:info
 ```
 
-`eas init` vincula el proyecto con la cuenta elegida y añade el `projectId` real. No se guarda ningún ID inventado en el repositorio.
+No debe ejecutarse de nuevo `eas init` salvo que se quiera trasladar deliberadamente la aplicación a otro proyecto Expo.
 
 Configura `EXPO_PUBLIC_API_URL` en los entornos `development`, `preview` y `production` del panel de Expo. Preview y producción deben apuntar a una API pública mediante HTTPS. Las variables `EXPO_PUBLIC_*` forman parte del bundle y nunca deben contener secretos.
 

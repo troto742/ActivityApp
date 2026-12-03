@@ -2,7 +2,7 @@
 
 Aplicación doméstica colaborativa con las fases funcionales y el cierre técnico de calidad completados.
 
-El siguiente hito es externo al repositorio: desplegar la API bajo HTTPS, vincular `apps/mobile` con una cuenta Expo/EAS, generar builds firmados y enviarlos a las pistas internas de Google Play y TestFlight. El procedimiento y los datos necesarios están detallados en [docs/MOBILE_RELEASE.md](docs/MOBILE_RELEASE.md).
+El proyecto `apps/mobile` ya está vinculado con Expo/EAS. El siguiente hito es externo al repositorio: desplegar la API bajo HTTPS, configurar esa URL en EAS, generar builds firmados y enviarlos a las pistas internas de Google Play y TestFlight. El procedimiento y los datos necesarios están detallados en [docs/MOBILE_RELEASE.md](docs/MOBILE_RELEASE.md).
 
 ## Arranque
 
