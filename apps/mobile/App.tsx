@@ -3993,68 +3993,86 @@ function HomeApp({ onLogout }: { onLogout: () => void }) {
   return (
     <SafeAreaView style={[styles.page, wideLayout && styles.pageWide]}>
       <View style={[styles.header, compactHeader && styles.headerCompact]}>
-        <View>
-          <Text style={styles.eyebrow}>MI HOGAR</Text>
-          <Text style={styles.brand} accessibilityRole="header">
-            {home.name}
-          </Text>
-          <Text style={styles.realtimeStatus} accessibilityLiveRegion="polite">
-            {realtimeStatus === "connected"
-              ? "Sincronización en directo"
-              : realtimeStatus === "reconnecting"
-                ? "Reconectando…"
-                : realtimeStatus === "connecting"
-                  ? "Conectando…"
-                  : "Sin conexión en directo"}
-          </Text>
-          {offlineCount > 0 && (
-            <Text
-              style={styles.offlineQueueStatus}
-              accessibilityLiveRegion="polite"
-            >
-              {offlineCount}{" "}
-              {offlineCount === 1 ? "cambio pendiente" : "cambios pendientes"}
+        <View style={styles.headerTopRow}>
+          <View style={styles.headerIdentity}>
+            <Text style={styles.eyebrow}>MI HOGAR</Text>
+            <Text style={styles.brand} accessibilityRole="header">
+              {home.name}
             </Text>
-          )}
+            <View style={styles.realtimeRow}>
+              <View
+                style={[
+                  styles.realtimeDot,
+                  realtimeStatus === "connected" && styles.realtimeDotConnected,
+                ]}
+              />
+              <Text
+                style={styles.realtimeStatus}
+                accessibilityLiveRegion="polite"
+              >
+                {realtimeStatus === "connected"
+                  ? "Sincronización en directo"
+                  : realtimeStatus === "reconnecting"
+                    ? "Reconectando…"
+                    : realtimeStatus === "connecting"
+                      ? "Conectando…"
+                      : "Sin conexión en directo"}
+              </Text>
+            </View>
+            {offlineCount > 0 && (
+              <Text
+                style={styles.offlineQueueStatus}
+                accessibilityLiveRegion="polite"
+              >
+                {offlineCount}{" "}
+                {offlineCount === 1
+                  ? "cambio pendiente"
+                  : "cambios pendientes"}
+              </Text>
+            )}
+          </View>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Cerrar sesión"
+            style={styles.logoutButton}
+            onPress={async () => {
+              const refreshToken = await sessionStorage.get("refreshToken");
+              try {
+                if (refreshToken)
+                  await fetch(`${API}/api/auth/logout`, {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ refreshToken }),
+                  });
+              } finally {
+                await clearAuthSession();
+                await sessionStorage.remove("activeHomeId");
+                await offlineQueue.clear();
+                onLogout();
+              }
+            }}
+          >
+            <Text style={styles.logoutText}>Salir</Text>
+          </Pressable>
         </View>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Unirse mediante invitación"
-          style={styles.secondaryAccessButton}
-          onPress={() => setJoinInvitationOpen(true)}
-        >
-          <Text style={styles.secondaryAccessText}>Unirme</Text>
-        </Pressable>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Abrir miembros y roles"
-          style={styles.secondaryAccessButton}
-          onPress={() => setShowMembers(true)}
-        >
-          <Text style={styles.secondaryAccessText}>Miembros</Text>
-        </Pressable>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Cerrar sesión"
-          onPress={async () => {
-            const refreshToken = await sessionStorage.get("refreshToken");
-            try {
-              if (refreshToken)
-                await fetch(`${API}/api/auth/logout`, {
-                  method: "POST",
-                  headers: { "Content-Type": "application/json" },
-                  body: JSON.stringify({ refreshToken }),
-                });
-            } finally {
-              await clearAuthSession();
-              await sessionStorage.remove("activeHomeId");
-              await offlineQueue.clear();
-              onLogout();
-            }
-          }}
-        >
-          <Text style={styles.link}>Salir</Text>
-        </Pressable>
+        <View style={styles.headerActions}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Unirse mediante invitación"
+            style={styles.headerActionButton}
+            onPress={() => setJoinInvitationOpen(true)}
+          >
+            <Text style={styles.headerActionText}>＋ Unirme</Text>
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Abrir miembros y roles"
+            style={styles.headerActionButton}
+            onPress={() => setShowMembers(true)}
+          >
+            <Text style={styles.headerActionText}>Miembros</Text>
+          </Pressable>
+        </View>
       </View>
       <HomeSwitcher
         homes={homes.data}
@@ -4062,11 +4080,8 @@ function HomeApp({ onLogout }: { onLogout: () => void }) {
         onSelect={selectHome}
         onCreate={() => setHomeCreateOpen(true)}
       />
-      <ScrollView
-        horizontal
-        showsHorizontalScrollIndicator={false}
-        style={styles.secondaryAccess}
-      >
+      <Text style={styles.navigationLabel}>ACCESOS RÁPIDOS</Text>
+      <View style={styles.secondaryAccess}>
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="Abrir incidencias"
@@ -4117,12 +4132,9 @@ function HomeApp({ onLogout }: { onLogout: () => void }) {
         >
           <Text style={styles.secondaryAccessText}>Cuenta</Text>
         </Pressable>
-      </ScrollView>
-      <ScrollView
-        horizontal
-        showsHorizontalScrollIndicator={false}
-        style={styles.tabs}
-      >
+      </View>
+      <Text style={styles.navigationLabel}>ORGANIZA TU HOGAR</Text>
+      <View style={styles.tabs} accessibilityRole="tablist">
         {(
           ["tasks", "events", "meals", "products", "shopping-lists"] as Kind[]
         ).map((x) => (
@@ -4134,10 +4146,14 @@ function HomeApp({ onLogout }: { onLogout: () => void }) {
             style={[styles.tab, tab === x && styles.activeTab]}
             onPress={() => setTab(x)}
           >
-            <Text>{labels[x]}</Text>
+            <Text
+              style={[styles.tabText, tab === x && styles.activeTabText]}
+            >
+              {labels[x]}
+            </Text>
           </Pressable>
         ))}
-      </ScrollView>
+      </View>
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={createLabels[tab]}
@@ -4190,7 +4206,10 @@ function HomeApp({ onLogout }: { onLogout: () => void }) {
             ))
           ) : (
             <View style={styles.empty}>
-              <Text style={styles.cardTitle}>Todo despejado</Text>
+              <View style={styles.emptyIllustration}>
+                <Text style={styles.emptyIllustrationText}>✦</Text>
+              </View>
+              <Text style={styles.emptyTitle}>Todo listo para empezar</Text>
               <Text style={styles.muted}>
                 Añade el primer elemento para este hogar.
               </Text>
@@ -4325,67 +4344,147 @@ export default function App() {
   );
 }
 const styles = StyleSheet.create({
-  page: { flex: 1, backgroundColor: "#F7F5EF", padding: 20 },
+  page: { flex: 1, backgroundColor: "#FCF7FB", padding: 20 },
   pageWide: { width: "100%", maxWidth: 980, alignSelf: "center" },
   center: {
     flex: 1,
-    backgroundColor: "#F7F5EF",
+    backgroundColor: "#FCF7FB",
     padding: 28,
     justifyContent: "center",
     gap: 14,
   },
   header: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
-    marginBottom: 16,
+    backgroundColor: "#FFFDFE",
+    borderWidth: 1,
+    borderColor: "#EADFEB",
+    borderRadius: 24,
+    padding: 18,
+    marginBottom: 18,
+    shadowColor: "#795A86",
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.08,
+    shadowRadius: 18,
+    elevation: 2,
   },
-  headerCompact: { alignItems: "flex-start", flexWrap: "wrap", gap: 8 },
-  brand: { fontSize: 30, fontWeight: "800", color: "#18392B" },
-  subtitle: { fontSize: 17, color: "#65756D", marginBottom: 14 },
-  eyebrow: { fontSize: 11, letterSpacing: 2, color: "#7B8F83" },
-  realtimeStatus: { color: "#65756D", fontSize: 12, marginTop: 3 },
-  offlineQueueStatus: { color: "#9A5B13", fontSize: 12, marginTop: 2 },
+  headerCompact: { padding: 16 },
+  headerTopRow: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    justifyContent: "space-between",
+    gap: 12,
+  },
+  headerIdentity: { flex: 1, minWidth: 0 },
+  brand: { fontSize: 29, fontWeight: "800", color: "#49384F" },
+  subtitle: { fontSize: 17, color: "#7D6E82", marginBottom: 14 },
+  eyebrow: {
+    fontSize: 11,
+    fontWeight: "800",
+    letterSpacing: 1.8,
+    color: "#A17798",
+    marginBottom: 2,
+  },
+  realtimeRow: { flexDirection: "row", alignItems: "center", marginTop: 6 },
+  realtimeDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: "#C9B7CF",
+    marginRight: 7,
+  },
+  realtimeDotConnected: { backgroundColor: "#87AA9A" },
+  realtimeStatus: { color: "#7D6E82", fontSize: 12 },
+  offlineQueueStatus: { color: "#A36B54", fontSize: 12, marginTop: 4 },
+  logoutButton: {
+    minHeight: 40,
+    justifyContent: "center",
+    paddingHorizontal: 13,
+    borderRadius: 14,
+    backgroundColor: "#FAEDF3",
+  },
+  logoutText: { color: "#8D5A78", fontWeight: "800" },
+  headerActionButton: {
+    minHeight: 42,
+    justifyContent: "center",
+    alignItems: "center",
+    paddingHorizontal: 16,
+    borderRadius: 15,
+    backgroundColor: "#EEE3F5",
+  },
+  headerActionText: { color: "#6E527E", fontWeight: "800" },
   input: {
     minHeight: 48,
-    backgroundColor: "#FFF",
+    backgroundColor: "#FFFDFE",
     borderWidth: 1,
-    borderColor: "#E3E2DA",
+    borderColor: "#EADFEB",
     borderRadius: 14,
     padding: 14,
     fontSize: 16,
   },
   button: {
-    backgroundColor: "#2E6B4E",
+    backgroundColor: "#8665A7",
     borderRadius: 14,
     paddingHorizontal: 18,
     paddingVertical: 14,
     alignItems: "center",
   },
   buttonText: { color: "#FFF", fontWeight: "700", fontSize: 16 },
-  link: { color: "#2E6B4E", fontWeight: "700", padding: 10 },
-  tabs: { flexGrow: 0, marginBottom: 16 },
+  link: { color: "#8665A7", fontWeight: "700", padding: 10 },
+  navigationLabel: {
+    color: "#8B778F",
+    fontSize: 11,
+    fontWeight: "800",
+    letterSpacing: 1.2,
+    marginBottom: 8,
+  },
+  tabs: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: 8,
+    marginBottom: 18,
+  },
   tab: {
     minHeight: 44,
+    minWidth: 94,
+    flexGrow: 1,
     justifyContent: "center",
+    alignItems: "center",
     paddingHorizontal: 16,
     paddingVertical: 10,
-    borderRadius: 20,
-    backgroundColor: "#ECEAE2",
-    marginRight: 8,
+    borderRadius: 17,
+    backgroundColor: "#F3EBF3",
+    borderWidth: 1,
+    borderColor: "#EDE2EE",
   },
-  activeTab: { backgroundColor: "#CBE5D5" },
+  activeTab: { backgroundColor: "#E7D7F2", borderColor: "#CDB3DF" },
+  tabText: { color: "#6F6273", fontWeight: "600" },
+  activeTabText: { color: "#634978", fontWeight: "800" },
   composer: { flexDirection: "row", gap: 10, marginBottom: 12 },
   card: {
-    backgroundColor: "#FFF",
+    backgroundColor: "#FFFDFE",
     padding: 18,
     borderRadius: 18,
     borderWidth: 1,
-    borderColor: "#ECEAE3",
+    borderColor: "#EDE3EE",
   },
-  cardTitle: { fontSize: 17, fontWeight: "700", color: "#20352B" },
-  muted: { color: "#748078", marginTop: 5 },
-  empty: { alignItems: "center", padding: 40 },
+  cardTitle: { fontSize: 17, fontWeight: "700", color: "#49384F" },
+  muted: { color: "#837486", marginTop: 5, textAlign: "center" },
+  empty: { alignItems: "center", paddingHorizontal: 30, paddingVertical: 46 },
+  emptyIllustration: {
+    width: 72,
+    height: 72,
+    borderRadius: 26,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: "#F6DFEB",
+    marginBottom: 18,
+    transform: [{ rotate: "-5deg" }],
+  },
+  emptyIllustrationText: {
+    color: "#9B6B9E",
+    fontSize: 32,
+    fontWeight: "700",
+  },
+  emptyTitle: { fontSize: 18, fontWeight: "800", color: "#49384F" },
   calendarScroll: { paddingBottom: 40 },
   monthHeader: {
     flexDirection: "row",
@@ -4538,16 +4637,21 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
     gap: 8,
-    backgroundColor: "#2E6B4E",
-    borderRadius: 15,
-    padding: 13,
-    marginBottom: 16,
+    backgroundColor: "#8665A7",
+    borderRadius: 18,
+    padding: 15,
+    marginBottom: 20,
+    shadowColor: "#76518D",
+    shadowOffset: { width: 0, height: 5 },
+    shadowOpacity: 0.18,
+    shadowRadius: 12,
+    elevation: 3,
   },
   createButtonPlus: { fontSize: 20, color: "#FFF", fontWeight: "800" },
   createButtonText: { color: "#FFF", fontWeight: "800", fontSize: 15 },
   modalBackdrop: {
     flex: 1,
-    backgroundColor: "rgba(17,35,27,.45)",
+    backgroundColor: "rgba(57,42,63,.38)",
     alignItems: "center",
     justifyContent: "center",
     padding: 20,
@@ -4555,7 +4659,7 @@ const styles = StyleSheet.create({
   modalCard: {
     width: "100%",
     maxWidth: 520,
-    backgroundColor: "#F7F5EF",
+    backgroundColor: "#FCF7FB",
     borderRadius: 24,
     padding: 22,
     gap: 10,
@@ -4702,7 +4806,13 @@ const styles = StyleSheet.create({
     alignItems: "center",
   },
   receiveButtonText: { color: "#FFF", fontWeight: "800" },
-  headerActions: { flexDirection: "row", alignItems: "center" },
+  headerActions: {
+    flexDirection: "row",
+    alignItems: "center",
+    flexWrap: "wrap",
+    gap: 8,
+    marginTop: 16,
+  },
   secondaryHeader: {
     flexDirection: "row",
     alignItems: "center",
@@ -4845,21 +4955,33 @@ const styles = StyleSheet.create({
     backgroundColor: "#F5E7E2",
   },
   expiryActionText: { fontWeight: "800", color: "#A3523F" },
-  secondaryAccess: { flexGrow: 0, marginBottom: 12 },
+  secondaryAccess: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: 8,
+    marginBottom: 20,
+  },
   secondaryAccessButton: {
     minHeight: 44,
+    minWidth: 112,
+    flexGrow: 1,
     justifyContent: "center",
+    alignItems: "center",
     paddingHorizontal: 14,
     paddingVertical: 9,
-    borderRadius: 14,
-    backgroundColor: "#E9E7DF",
-    marginRight: 8,
+    borderRadius: 16,
+    backgroundColor: "#F5E7EF",
+    borderWidth: 1,
+    borderColor: "#EBDCE7",
   },
-  secondaryAccessWarning: { backgroundColor: "#F8DFC7" },
-  secondaryAccessText: { fontWeight: "700", color: "#365346" },
-  notificationHelp: { color: "#526159", lineHeight: 19, marginBottom: 14 },
+  secondaryAccessWarning: {
+    backgroundColor: "#F8DFE6",
+    borderColor: "#EDC4D1",
+  },
+  secondaryAccessText: { fontWeight: "700", color: "#755B78" },
+  notificationHelp: { color: "#766779", lineHeight: 19, marginBottom: 14 },
   reminderError: { fontSize: 12, color: "#A3523F", marginTop: 6 },
-  scannerPage: { flex: 1, backgroundColor: "#F7F5EF", padding: 20 },
+  scannerPage: { flex: 1, backgroundColor: "#FCF7FB", padding: 20 },
   scanButton: {
     padding: 12,
     borderRadius: 14,
