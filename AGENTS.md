@@ -74,7 +74,7 @@ Pendiente:
 - Unidades compatibles y ajuste de raciones.
 - Sugerencias de recetas y generación inteligente de compras.
 
-## Fase actual — Fase 4
+## Fase 4 — Funciones complementarias (completada)
 
 Implementado en esta fase:
 
@@ -180,7 +180,7 @@ Implementado:
 - Revisión semanal automatizada de dependencias NuGet, npm, GitHub Actions e imágenes Docker mediante Dependabot.
 - Prueba E2E con Chromium del registro, creación de hogar, cierre de sesión y nuevo acceso contra API y PostgreSQL desechables.
 
-Debe incluir:
+Cobertura completada:
 
 - Pruebas unitarias, de integración y de interfaz.
 - Pruebas de aislamiento entre hogares.
