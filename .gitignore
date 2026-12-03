@@ -1,6 +1,11 @@
 src/backend/HomeManager.Api/App_Data/
-src/backend/HomeManager.Api/bin/
-src/backend/HomeManager.Api/obj/
+**/bin/
+**/obj/
 apps/mobile/node_modules/
 apps/mobile/dist-verification/
+apps/mobile/dist-e2e/
+apps/mobile/test-results/
 apps/mobile/.expo/
+backups/
+restored-private-data/
+.env.production

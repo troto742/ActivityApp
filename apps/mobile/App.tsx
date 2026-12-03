@@ -20,6 +20,7 @@ import {
 import Constants from "expo-constants";
 import * as DocumentPicker from "expo-document-picker";
 import { File, Paths } from "expo-file-system";
+import * as Linking from "expo-linking";
 import * as Notifications from "expo-notifications";
 import * as SecureStore from "expo-secure-store";
 import * as Sharing from "expo-sharing";
@@ -32,6 +33,7 @@ import {
   Platform,
   Pressable,
   SafeAreaView,
+  Share,
   ScrollView,
   StyleSheet,
   Text,
@@ -40,6 +42,12 @@ import {
   View,
 } from "react-native";
 import { AccessibleButton } from "./AccessibleButton";
+import { createAuthSessionManager } from "./authSession";
+import { HomeSwitcher } from "./HomeSwitcher";
+import {
+  getInvitationToken,
+  getPasswordResetToken,
+} from "./invitationLink";
 import { createOfflineQueue } from "./offlineQueue";
 
 const API =
@@ -74,8 +82,19 @@ const sessionStorage = {
       : SecureStore.deleteItemAsync(key),
 };
 
-async function request(path: string, options: RequestInit = {}) {
-  const token = await sessionStorage.get("accessToken");
+let unauthorizedListener: (() => void) | null = null;
+const authSession = createAuthSessionManager({ api: API, storage: sessionStorage });
+const clearAuthSession = authSession.clear;
+const getAccessToken = authSession.getAccessToken;
+const refreshAccessToken = authSession.refresh;
+const storeAuthSession = authSession.store;
+
+async function request(
+  path: string,
+  options: RequestInit = {},
+  allowRefresh = true,
+) {
+  const token = await getAccessToken();
   const isFormData = options.body instanceof FormData;
   const response = await fetch(`${API}${path}`, {
     ...options,
@@ -84,8 +103,23 @@ async function request(path: string, options: RequestInit = {}) {
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
     },
   });
-  if (!response.ok)
-    throw new Error((await response.text()) || `Error ${response.status}`);
+  if (!response.ok) {
+    const message = (await response.text()) || `Error ${response.status}`;
+    if (
+      response.status === 401 &&
+      token &&
+      allowRefresh &&
+      !path.startsWith("/api/auth/")
+    ) {
+      const refreshedToken = await refreshAccessToken();
+      if (refreshedToken) return request(path, options, false);
+    }
+    if (response.status === 401 && token && !path.startsWith("/api/auth/")) {
+      await clearAuthSession();
+      unauthorizedListener?.();
+    }
+    throw new Error(message);
+  }
   return response.status === 204 ? null : response.json();
 }
 
@@ -236,7 +270,7 @@ function useHomeRealtime(homeId: string | undefined, queryClient: QueryClient) {
     const connection = new HubConnectionBuilder()
       .withUrl(`${API}/hubs/home`, {
         accessTokenFactory: async () =>
-          (await sessionStorage.get("accessToken")) ?? "",
+          (await getAccessToken()) ?? "",
       })
       .withAutomaticReconnect([0, 2000, 10000, 30000])
       .configureLogging(__DEV__ ? LogLevel.Information : LogLevel.Warning)
@@ -301,6 +335,29 @@ function Login({ onDone }: { onDone: () => void }) {
     [name, setName] = useState(""),
     [email, setEmail] = useState(""),
     [password, setPassword] = useState("");
+  const [resetOpen, setResetOpen] = useState(false);
+  const [resetToken, setResetToken] = useState("");
+  const [resetPassword, setResetPassword] = useState("");
+  const [repeatResetPassword, setRepeatResetPassword] = useState("");
+  useEffect(() => {
+    let active = true;
+    const openReset = (url: string | null) => {
+      if (!active) return;
+      const token = getPasswordResetToken(url);
+      if (token) {
+        setResetToken(token);
+        setResetOpen(true);
+      }
+    };
+    void Linking.getInitialURL().then(openReset);
+    const subscription = Linking.addEventListener("url", ({ url }) =>
+      openReset(url),
+    );
+    return () => {
+      active = false;
+      subscription.remove();
+    };
+  }, []);
   const mutation = useMutation({
     mutationFn: async () => {
       if (register)
@@ -312,11 +369,47 @@ function Login({ onDone }: { onDone: () => void }) {
         method: "POST",
         body: JSON.stringify({ email, password }),
       });
-      await sessionStorage.set("accessToken", result.accessToken);
+      await storeAuthSession(result);
     },
     onSuccess: onDone,
     onError: (e) => Alert.alert("No se pudo acceder", e.message),
   });
+  const resetRequest = useMutation({
+    mutationFn: () =>
+      request("/api/auth/password-reset/request", {
+        method: "POST",
+        body: JSON.stringify({ email }),
+      }),
+    onSuccess: (result: { message: string; developmentToken?: string }) => {
+      if (result.developmentToken) setResetToken(result.developmentToken);
+      Alert.alert("Solicitud recibida", result.message);
+    },
+    onError: (error) =>
+      Alert.alert("No se pudo solicitar la recuperación", messageFrom(error)),
+  });
+  const resetConfirm = useMutation({
+    mutationFn: () =>
+      request("/api/auth/password-reset/confirm", {
+        method: "POST",
+        body: JSON.stringify({ token: resetToken, newPassword: resetPassword }),
+      }),
+    onSuccess: () => {
+      setResetOpen(false);
+      setResetToken("");
+      setResetPassword("");
+      setRepeatResetPassword("");
+      Alert.alert(
+        "Contraseña actualizada",
+        "Ya puedes iniciar sesión con tu nueva contraseña.",
+      );
+    },
+    onError: (error) =>
+      Alert.alert("No se pudo restablecer la contraseña", messageFrom(error)),
+  });
+  const canConfirmReset =
+    resetToken.trim().length > 0 &&
+    resetPassword.length >= 10 &&
+    resetPassword === repeatResetPassword;
   return (
     <SafeAreaView style={styles.center}>
       <Text style={styles.brand} accessibilityRole="header">
@@ -367,6 +460,95 @@ function Login({ onDone }: { onDone: () => void }) {
           {register ? "Ya tengo cuenta" : "Crear una cuenta"}
         </Text>
       </Pressable>
+      {!register && (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Recuperar contraseña"
+          onPress={() => setResetOpen(true)}
+        >
+          <Text style={styles.link}>He olvidado mi contraseña</Text>
+        </Pressable>
+      )}
+      <Modal
+        visible={resetOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setResetOpen(false)}
+      >
+        <View style={styles.modalBackdrop}>
+          <ScrollView contentContainerStyle={styles.modalScrollContent}>
+            <View style={styles.modalCard}>
+              <View style={styles.modalHeader}>
+                <Text style={styles.modalTitle} accessibilityRole="header">
+                  Recuperar contraseña
+                </Text>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Cerrar recuperación de contraseña"
+                  style={styles.closeButton}
+                  onPress={() => setResetOpen(false)}
+                >
+                  <Text style={styles.closeButtonText}>×</Text>
+                </Pressable>
+              </View>
+              <Text style={styles.muted}>
+                Solicita el enlace con el correo de tu cuenta. La respuesta no
+                revelará si el correo está registrado.
+              </Text>
+              <TextInput
+                style={styles.input}
+                accessibilityLabel="Correo para recuperar contraseña"
+                placeholder="Correo"
+                keyboardType="email-address"
+                autoCapitalize="none"
+                value={email}
+                onChangeText={setEmail}
+              />
+              <AccessibleButton
+                label="Solicitar enlace"
+                busy={resetRequest.isPending}
+                disabled={!email.trim()}
+                style={styles.secondaryButton}
+                textStyle={styles.secondaryButtonText}
+                onPress={() => resetRequest.mutate()}
+              />
+              <Text style={styles.fieldLabel}>Token recibido</Text>
+              <TextInput
+                style={styles.input}
+                accessibilityLabel="Token de recuperación"
+                placeholder="Se completa al abrir el enlace"
+                autoCapitalize="none"
+                value={resetToken}
+                onChangeText={setResetToken}
+              />
+              <TextInput
+                style={styles.input}
+                accessibilityLabel="Nueva contraseña recuperada"
+                placeholder="Nueva contraseña"
+                secureTextEntry
+                value={resetPassword}
+                onChangeText={setResetPassword}
+              />
+              <TextInput
+                style={styles.input}
+                accessibilityLabel="Repetir contraseña recuperada"
+                placeholder="Repite la contraseña"
+                secureTextEntry
+                value={repeatResetPassword}
+                onChangeText={setRepeatResetPassword}
+              />
+              <AccessibleButton
+                label="Guardar nueva contraseña"
+                busy={resetConfirm.isPending}
+                disabled={!canConfirmReset}
+                style={styles.button}
+                textStyle={styles.buttonText}
+                onPress={() => resetConfirm.mutate()}
+              />
+            </View>
+          </ScrollView>
+        </View>
+      </Modal>
     </SafeAreaView>
   );
 }
@@ -378,7 +560,20 @@ type CalendarItem = {
   dueAt?: string;
   status?: string;
 };
-type Member = { userId: string; name: string; email: string; role: string };
+type Member = {
+  userId: string;
+  name: string;
+  email: string;
+  role: string;
+  isCurrentUser: boolean;
+};
+type HomeInvitation = {
+  id: string;
+  email: string;
+  token: string;
+  expiresAt: string;
+  inviteUrl: string;
+};
 type ChecklistItem = {
   id: string;
   title: string;
@@ -1867,7 +2062,7 @@ async function uploadIssueAttachment(
   });
 }
 async function openStoredFile(attachment: StoredFile) {
-  const token = await sessionStorage.get("accessToken");
+  const token = await getAccessToken();
   const headers: Record<string, string> = token
     ? { Authorization: `Bearer ${token}` }
     : {};
@@ -2983,6 +3178,516 @@ const createPlaceholders: Record<Kind, string> = {
   "shopping-lists": "Ej. Compra semanal",
 };
 
+function SettingsPanel({
+  onClose,
+  onDeleted,
+}: {
+  onClose: () => void;
+  onDeleted: () => void;
+}) {
+  const [nameOverride, setNameOverride] = useState<string>();
+  const [emailOverride, setEmailOverride] = useState<string>();
+  const [profilePassword, setProfilePassword] = useState("");
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [repeatPassword, setRepeatPassword] = useState("");
+  const [deletePassword, setDeletePassword] = useState("");
+  const [confirmation, setConfirmation] = useState("");
+  const requiredConfirmation = "ELIMINAR MI CUENTA";
+  const profile = useQuery<{ id: string; name: string; email: string }>({
+    queryKey: ["account"],
+    queryFn: () => request("/api/account"),
+  });
+  const name = nameOverride ?? profile.data?.name ?? "";
+  const email = emailOverride ?? profile.data?.email ?? "";
+  const profileUpdate = useMutation({
+    mutationFn: () =>
+      request("/api/account", {
+        method: "PUT",
+        body: JSON.stringify({
+          name,
+          email,
+          currentPassword: profilePassword,
+        }),
+      }),
+    onSuccess: (updatedProfile) => {
+      setNameOverride(updatedProfile.name);
+      setEmailOverride(updatedProfile.email);
+      setProfilePassword("");
+      profile.refetch();
+      Alert.alert("Perfil actualizado", "Tus datos se han guardado.");
+    },
+    onError: (error) =>
+      Alert.alert("No se pudo actualizar el perfil", messageFrom(error)),
+  });
+  const passwordUpdate = useMutation({
+    mutationFn: () =>
+      request("/api/account/password", {
+        method: "PUT",
+        body: JSON.stringify({ currentPassword, newPassword }),
+      }),
+    onSuccess: async () => {
+      await clearAuthSession();
+      await sessionStorage.remove("activeHomeId");
+      await offlineQueue.clear();
+      Alert.alert(
+        "Contraseña actualizada",
+        "Se han cerrado todas las sesiones. Vuelve a iniciar sesión.",
+      );
+      onDeleted();
+    },
+    onError: (error) =>
+      Alert.alert("No se pudo cambiar la contraseña", messageFrom(error)),
+  });
+  const deletion = useMutation({
+    mutationFn: () =>
+      request("/api/account", {
+        method: "DELETE",
+        body: JSON.stringify({ password: deletePassword, confirmation }),
+      }),
+    onSuccess: async () => {
+      await clearAuthSession();
+      await sessionStorage.remove("activeHomeId");
+      await offlineQueue.clear();
+      onDeleted();
+    },
+    onError: (error) =>
+      Alert.alert("No se pudo eliminar la cuenta", messageFrom(error)),
+  });
+  const canUpdateProfile =
+    name.trim().length > 0 && email.trim().length > 0 && profilePassword.length > 0;
+  const canUpdatePassword =
+    currentPassword.length > 0 &&
+    newPassword.length >= 10 &&
+    newPassword === repeatPassword;
+  const canDelete =
+    deletePassword.length > 0 && confirmation.trim() === requiredConfirmation;
+
+  return (
+    <ScrollView contentContainerStyle={styles.settingsContent}>
+      <View style={styles.secondaryHeader}>
+        <AccessibleButton
+          label="Volver"
+          style={styles.backButton}
+          textStyle={styles.backButtonText}
+          onPress={onClose}
+        />
+        <View>
+          <Text style={styles.eyebrow}>CUENTA</Text>
+          <Text style={styles.sectionTitle} accessibilityRole="header">
+            Privacidad y cuenta
+          </Text>
+        </View>
+      </View>
+      <View style={styles.card}>
+        <Text style={styles.cardTitle}>Mis datos</Text>
+        {profile.isLoading ? (
+          <ActivityIndicator />
+        ) : (
+          <>
+            <Text style={styles.fieldLabel}>Nombre</Text>
+            <TextInput
+              style={styles.input}
+              accessibilityLabel="Nombre del perfil"
+              value={name}
+              onChangeText={setNameOverride}
+            />
+            <Text style={styles.fieldLabel}>Correo electrónico</Text>
+            <TextInput
+              style={styles.input}
+              accessibilityLabel="Correo electrónico del perfil"
+              autoCapitalize="none"
+              keyboardType="email-address"
+              value={email}
+              onChangeText={setEmailOverride}
+            />
+            <Text style={styles.fieldLabel}>Contraseña actual</Text>
+            <TextInput
+              style={styles.input}
+              accessibilityLabel="Contraseña para guardar el perfil"
+              placeholder="Confirma tu contraseña"
+              secureTextEntry
+              value={profilePassword}
+              onChangeText={setProfilePassword}
+            />
+            <AccessibleButton
+              label="Guardar perfil"
+              busy={profileUpdate.isPending}
+              disabled={!canUpdateProfile}
+              style={styles.button}
+              textStyle={styles.buttonText}
+              onPress={() => profileUpdate.mutate()}
+            />
+          </>
+        )}
+      </View>
+      <View style={styles.card}>
+        <Text style={styles.cardTitle}>Cambiar contraseña</Text>
+        <Text style={styles.muted}>
+          Al cambiarla se cerrarán todas las sesiones por seguridad.
+        </Text>
+        <Text style={styles.fieldLabel}>Contraseña actual</Text>
+        <TextInput
+          style={styles.input}
+          accessibilityLabel="Contraseña actual para cambiarla"
+          secureTextEntry
+          value={currentPassword}
+          onChangeText={setCurrentPassword}
+        />
+        <Text style={styles.fieldLabel}>Nueva contraseña</Text>
+        <TextInput
+          style={styles.input}
+          accessibilityLabel="Nueva contraseña"
+          secureTextEntry
+          value={newPassword}
+          onChangeText={setNewPassword}
+        />
+        <Text style={styles.fieldLabel}>Repite la nueva contraseña</Text>
+        <TextInput
+          style={styles.input}
+          accessibilityLabel="Repetir nueva contraseña"
+          secureTextEntry
+          value={repeatPassword}
+          onChangeText={setRepeatPassword}
+        />
+        <AccessibleButton
+          label="Cambiar contraseña"
+          busy={passwordUpdate.isPending}
+          disabled={!canUpdatePassword}
+          style={styles.button}
+          textStyle={styles.buttonText}
+          onPress={() => passwordUpdate.mutate()}
+        />
+      </View>
+      <View style={styles.card}>
+        <Text style={styles.cardTitle}>Eliminar mi cuenta</Text>
+        <Text style={styles.dangerHelp}>
+          La eliminación es permanente. Se borrarán tu perfil, sesiones,
+          recordatorios y dispositivos. Los hogares donde seas la única persona
+          y sus archivos se eliminarán. En hogares compartidos se conservará la
+          información común y otra persona pasará a ser administradora.
+        </Text>
+        <Text style={styles.fieldLabel}>Contraseña actual</Text>
+        <TextInput
+          style={styles.input}
+          accessibilityLabel="Contraseña actual para eliminar la cuenta"
+          placeholder="Contraseña"
+          secureTextEntry
+          value={deletePassword}
+          onChangeText={setDeletePassword}
+        />
+        <Text style={styles.fieldLabel}>
+          Escribe {requiredConfirmation}
+        </Text>
+        <TextInput
+          style={styles.input}
+          accessibilityLabel="Confirmación para eliminar la cuenta"
+          placeholder={requiredConfirmation}
+          autoCapitalize="characters"
+          value={confirmation}
+          onChangeText={setConfirmation}
+        />
+        <AccessibleButton
+          label="Eliminar mi cuenta definitivamente"
+          busy={deletion.isPending}
+          disabled={!canDelete}
+          style={styles.dangerButton}
+          textStyle={styles.dangerButtonText}
+          onPress={() =>
+            Alert.alert(
+              "Eliminar cuenta definitivamente",
+              "Esta acción no se puede deshacer.",
+              [
+                { text: "Cancelar", style: "cancel" },
+                {
+                  text: "Eliminar",
+                  style: "destructive",
+                  onPress: () => deletion.mutate(),
+                },
+              ],
+            )
+          }
+        />
+      </View>
+    </ScrollView>
+  );
+}
+
+function MembersPanel({
+  home,
+  members,
+  onClose,
+}: {
+  home: Home;
+  members: Member[];
+  onClose: () => void;
+}) {
+  const qc = useQueryClient();
+  const currentMember = members.find((member) => member.isCurrentUser);
+  const canManage = currentMember?.role === "Admin";
+  const adminCount = members.filter((member) => member.role === "Admin").length;
+  const [inviteEmail, setInviteEmail] = useState("");
+  const [createdInvitation, setCreatedInvitation] =
+    useState<HomeInvitation>();
+  const invitation = useMutation({
+    mutationFn: () =>
+      request(`/api/homes/${home.id}/invitations`, {
+        method: "POST",
+        body: JSON.stringify({ email: inviteEmail }),
+      }),
+    onSuccess: (result: HomeInvitation) => {
+      setCreatedInvitation(result);
+      setInviteEmail("");
+    },
+    onError: (error) =>
+      Alert.alert("No se pudo crear la invitación", messageFrom(error)),
+  });
+  const roleUpdate = useMutation({
+    mutationFn: ({ memberId, role }: { memberId: string; role: string }) =>
+      request(`/api/homes/${home.id}/members/${memberId}/role`, {
+        method: "PUT",
+        body: JSON.stringify({ role }),
+      }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["members", home.id] });
+      qc.invalidateQueries({ queryKey: ["homes"] });
+    },
+    onError: (error) =>
+      Alert.alert("No se pudo cambiar el rol", messageFrom(error)),
+  });
+  const removal = useMutation({
+    mutationFn: (memberId: string) =>
+      request(`/api/homes/${home.id}/members/${memberId}`, {
+        method: "DELETE",
+      }),
+    onSuccess: (_, memberId) => {
+      qc.invalidateQueries({ queryKey: ["members", home.id] });
+      qc.invalidateQueries({ queryKey: ["homes"] });
+      if (memberId === currentMember?.userId) onClose();
+    },
+    onError: (error) =>
+      Alert.alert("No se pudo retirar al miembro", messageFrom(error)),
+  });
+
+  return (
+    <ScrollView contentContainerStyle={styles.settingsContent}>
+      <View style={styles.secondaryHeader}>
+        <AccessibleButton
+          label="Volver"
+          style={styles.backButton}
+          textStyle={styles.backButtonText}
+          onPress={onClose}
+        />
+        <View>
+          <Text style={styles.eyebrow}>HOGAR</Text>
+          <Text style={styles.sectionTitle} accessibilityRole="header">
+            Miembros y roles
+          </Text>
+        </View>
+      </View>
+      {!canManage && (
+        <View style={styles.noticeCard}>
+          <Text style={styles.muted}>
+            Solo las personas administradoras pueden cambiar roles o retirar
+            miembros.
+          </Text>
+        </View>
+      )}
+      {canManage && (
+        <View style={styles.card}>
+          <Text style={styles.cardTitle}>Invitar a una persona</Text>
+          <Text style={styles.muted}>
+            El enlace caduca en siete días y solo funciona para el correo
+            indicado.
+          </Text>
+          <TextInput
+            style={styles.input}
+            accessibilityLabel="Correo de la persona invitada"
+            placeholder="persona@ejemplo.com"
+            keyboardType="email-address"
+            autoCapitalize="none"
+            value={inviteEmail}
+            onChangeText={setInviteEmail}
+          />
+          <AccessibleButton
+            label="Crear invitación"
+            busy={invitation.isPending}
+            disabled={!inviteEmail.trim()}
+            style={styles.button}
+            textStyle={styles.buttonText}
+            onPress={() => invitation.mutate()}
+          />
+          {createdInvitation && (
+            <View style={styles.invitationResult}>
+              <Text style={styles.fieldLabel}>Enlace de invitación</Text>
+              <Text
+                selectable
+                accessibilityLabel="Enlace de invitación creado"
+                style={styles.invitationLink}
+              >
+                {createdInvitation.inviteUrl}
+              </Text>
+              <AccessibleButton
+                label="Compartir invitación"
+                style={styles.secondaryButton}
+                textStyle={styles.secondaryButtonText}
+                onPress={() =>
+                  void Share.share({
+                    title: "Invitación a Home Manager",
+                    message: `Te han invitado a un hogar en Home Manager: ${createdInvitation.inviteUrl}`,
+                  }).catch(() =>
+                    Alert.alert(
+                      "No se pudo compartir",
+                      "Mantén pulsado el enlace para copiarlo.",
+                    ),
+                  )
+                }
+              />
+            </View>
+          )}
+        </View>
+      )}
+      {members.map((member) => {
+        const protectsLastAdmin = member.role === "Admin" && adminCount === 1;
+        return (
+          <View key={member.userId} style={styles.card}>
+            <View style={styles.memberHeader}>
+              <View style={styles.memberIdentity}>
+                <Text style={styles.cardTitle}>
+                  {member.name}{member.isCurrentUser ? " (tú)" : ""}
+                </Text>
+                <Text style={styles.muted}>{member.email}</Text>
+              </View>
+              <View style={styles.roleBadge}>
+                <Text style={styles.roleBadgeText}>
+                  {member.role === "Admin" ? "Admin" : "Miembro"}
+                </Text>
+              </View>
+            </View>
+            {canManage && (
+              <View style={styles.memberActions}>
+                <AccessibleButton
+                  label={
+                    member.role === "Admin"
+                      ? `Hacer miembro a ${member.name}`
+                      : `Hacer administrador a ${member.name}`
+                  }
+                  busy={roleUpdate.isPending}
+                  disabled={protectsLastAdmin}
+                  style={styles.secondaryButton}
+                  textStyle={styles.secondaryButtonText}
+                  onPress={() =>
+                    roleUpdate.mutate({
+                      memberId: member.userId,
+                      role: member.role === "Admin" ? "Member" : "Admin",
+                    })
+                  }
+                />
+                <AccessibleButton
+                  label={
+                    member.isCurrentUser
+                      ? "Salir de este hogar"
+                      : `Expulsar a ${member.name}`
+                  }
+                  busy={removal.isPending}
+                  disabled={protectsLastAdmin}
+                  style={styles.memberRemoveButton}
+                  textStyle={styles.memberRemoveText}
+                  onPress={() =>
+                    Alert.alert(
+                      member.isCurrentUser
+                        ? "Salir del hogar"
+                        : "Retirar miembro",
+                      member.isCurrentUser
+                        ? "Dejarás de acceder a los datos compartidos de este hogar."
+                        : `${member.name} dejará de acceder a este hogar.`,
+                      [
+                        { text: "Cancelar", style: "cancel" },
+                        {
+                          text: member.isCurrentUser ? "Salir" : "Retirar",
+                          style: "destructive",
+                          onPress: () => removal.mutate(member.userId),
+                        },
+                      ],
+                    )
+                  }
+                />
+              </View>
+            )}
+            {protectsLastAdmin && canManage && (
+              <Text style={styles.muted}>
+                Promociona primero a otra persona administradora.
+              </Text>
+            )}
+          </View>
+        );
+      })}
+    </ScrollView>
+  );
+}
+
+function JoinInvitationModal({
+  visible,
+  token,
+  isJoining,
+  onToken,
+  onClose,
+  onJoin,
+}: {
+  visible: boolean;
+  token: string;
+  isJoining: boolean;
+  onToken: (value: string) => void;
+  onClose: () => void;
+  onJoin: () => void;
+}) {
+  return (
+    <Modal
+      visible={visible}
+      transparent
+      animationType="fade"
+      onRequestClose={onClose}
+    >
+      <View style={styles.modalBackdrop}>
+        <View style={styles.modalCard}>
+          <View style={styles.modalHeader}>
+            <Text style={styles.modalTitle} accessibilityRole="header">
+              Unirse a un hogar
+            </Text>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Cerrar invitación"
+              style={styles.closeButton}
+              onPress={onClose}
+            >
+              <Text style={styles.closeButtonText}>×</Text>
+            </Pressable>
+          </View>
+          <Text style={styles.muted}>
+            Abre el enlace recibido o pega aquí su token de invitación.
+          </Text>
+          <TextInput
+            style={styles.input}
+            accessibilityLabel="Token de invitación"
+            placeholder="Token"
+            autoCapitalize="none"
+            value={token}
+            onChangeText={onToken}
+          />
+          <AccessibleButton
+            label="Aceptar invitación"
+            busy={isJoining}
+            disabled={!token.trim()}
+            style={styles.button}
+            textStyle={styles.buttonText}
+            onPress={onJoin}
+          />
+        </View>
+      </View>
+    </Modal>
+  );
+}
+
 function HomeApp({ onLogout }: { onLogout: () => void }) {
   const qc = useQueryClient();
   const { width, fontScale } = useWindowDimensions();
@@ -2993,7 +3698,23 @@ function HomeApp({ onLogout }: { onLogout: () => void }) {
     queryKey: ["homes"],
     queryFn: () => request("/api/homes"),
   });
-  const home = homes.data?.[0];
+  const [activeHomeId, setActiveHomeId] = useState<string>();
+  const [homeSelectionReady, setHomeSelectionReady] = useState(false);
+  useEffect(() => {
+    let active = true;
+    void sessionStorage.get("activeHomeId").then((storedHomeId) => {
+      if (!active) return;
+      setActiveHomeId(storedHomeId ?? undefined);
+      setHomeSelectionReady(true);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+  const home = homeSelectionReady
+    ? (homes.data?.find((candidate) => candidate.id === activeHomeId) ??
+      homes.data?.[0])
+    : undefined;
   const realtimeStatus = useHomeRealtime(home?.id, qc);
   const [homeName, setHomeName] = useState("");
   const [tab, setTab] = useState<Kind>("tasks");
@@ -3005,18 +3726,72 @@ function HomeApp({ onLogout }: { onLogout: () => void }) {
   const [showDocuments, setShowDocuments] = useState(false);
   const [showAlerts, setShowAlerts] = useState(false);
   const [showReminders, setShowReminders] = useState(false);
+  const [showSettings, setShowSettings] = useState(false);
+  const [showMembers, setShowMembers] = useState(false);
+  const [homeCreateOpen, setHomeCreateOpen] = useState(false);
+  const [joinInvitationOpen, setJoinInvitationOpen] = useState(false);
+  const [invitationToken, setInvitationToken] = useState("");
   const [scheduledDate, setScheduledDate] = useState(toDateKey(new Date()));
+  useEffect(() => {
+    let active = true;
+    const openInvitation = (url: string | null) => {
+      if (!active || !url) return;
+      const token = getInvitationToken(url);
+      if (token) {
+        setInvitationToken(token);
+        setJoinInvitationOpen(true);
+      }
+    };
+    void Linking.getInitialURL().then(openInvitation);
+    const subscription = Linking.addEventListener("url", ({ url }) =>
+      openInvitation(url),
+    );
+    return () => {
+      active = false;
+      subscription.remove();
+    };
+  }, []);
   const createHome = useMutation({
     mutationFn: () =>
       request("/api/homes", {
         method: "POST",
         body: JSON.stringify({ name: homeName, timeZone: "Europe/Madrid" }),
       }),
-    onSuccess: () => {
+    onSuccess: (createdHome: Home) => {
       setHomeName("");
+      setActiveHomeId(createdHome.id);
+      void sessionStorage.set("activeHomeId", createdHome.id);
+      setHomeCreateOpen(false);
       qc.invalidateQueries({ queryKey: ["homes"] });
     },
   });
+  const acceptInvitation = useMutation({
+    mutationFn: () =>
+      request(
+        `/api/invitations/${encodeURIComponent(invitationToken.trim())}/accept`,
+        { method: "POST" },
+      ),
+    onSuccess: async (result: { homeId: string }) => {
+      setActiveHomeId(result.homeId);
+      await sessionStorage.set("activeHomeId", result.homeId);
+      setInvitationToken("");
+      setJoinInvitationOpen(false);
+      await qc.invalidateQueries({ queryKey: ["homes"] });
+    },
+    onError: (error) =>
+      Alert.alert("No se pudo aceptar la invitación", messageFrom(error)),
+  });
+  const selectHome = (homeId: string) => {
+    setActiveHomeId(homeId);
+    void sessionStorage.set("activeHomeId", homeId);
+    setCreateOpen(false);
+    setShowIssues(false);
+    setShowDocuments(false);
+    setShowAlerts(false);
+    setShowReminders(false);
+    setShowMembers(false);
+    setAssignee(undefined);
+  };
   const items = useQuery<any[]>({
     queryKey: [tab, home?.id],
     enabled: !!home,
@@ -3117,7 +3892,27 @@ function HomeApp({ onLogout }: { onLogout: () => void }) {
     },
     onError: (error) => Alert.alert("No se pudo crear", error.message),
   });
-  if (homes.isLoading) return <ActivityIndicator style={{ flex: 1 }} />;
+  if (homes.isLoading || !homeSelectionReady)
+    return <ActivityIndicator style={{ flex: 1 }} />;
+  if (showSettings)
+    return (
+      <SafeAreaView style={[styles.page, wideLayout && styles.pageWide]}>
+        <SettingsPanel
+          onClose={() => setShowSettings(false)}
+          onDeleted={onLogout}
+        />
+      </SafeAreaView>
+    );
+  if (showMembers && home)
+    return (
+      <SafeAreaView style={[styles.page, wideLayout && styles.pageWide]}>
+        <MembersPanel
+          home={home}
+          members={members.data ?? []}
+          onClose={() => setShowMembers(false)}
+        />
+      </SafeAreaView>
+    );
   if (!homes.data?.length)
     return (
       <SafeAreaView style={styles.center}>
@@ -3132,6 +3927,26 @@ function HomeApp({ onLogout }: { onLogout: () => void }) {
           onChangeText={setHomeName}
         />
         <Button label="Crear hogar" onPress={() => createHome.mutate()} />
+        <AccessibleButton
+          label="Tengo una invitación"
+          style={styles.secondaryButton}
+          textStyle={styles.secondaryButtonText}
+          onPress={() => setJoinInvitationOpen(true)}
+        />
+        <AccessibleButton
+          label="Abrir privacidad y cuenta"
+          style={styles.accountLinkButton}
+          textStyle={styles.link}
+          onPress={() => setShowSettings(true)}
+        />
+        <JoinInvitationModal
+          visible={joinInvitationOpen}
+          token={invitationToken}
+          isJoining={acceptInvitation.isPending}
+          onToken={setInvitationToken}
+          onClose={() => setJoinInvitationOpen(false)}
+          onJoin={() => acceptInvitation.mutate()}
+        />
       </SafeAreaView>
     );
   if (!home) return <ActivityIndicator style={{ flex: 1 }} />;
@@ -3204,16 +4019,49 @@ function HomeApp({ onLogout }: { onLogout: () => void }) {
         </View>
         <Pressable
           accessibilityRole="button"
+          accessibilityLabel="Unirse mediante invitación"
+          style={styles.secondaryAccessButton}
+          onPress={() => setJoinInvitationOpen(true)}
+        >
+          <Text style={styles.secondaryAccessText}>Unirme</Text>
+        </Pressable>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Abrir miembros y roles"
+          style={styles.secondaryAccessButton}
+          onPress={() => setShowMembers(true)}
+        >
+          <Text style={styles.secondaryAccessText}>Miembros</Text>
+        </Pressable>
+        <Pressable
+          accessibilityRole="button"
           accessibilityLabel="Cerrar sesión"
           onPress={async () => {
-            await sessionStorage.remove("accessToken");
-            await offlineQueue.clear();
-            onLogout();
+            const refreshToken = await sessionStorage.get("refreshToken");
+            try {
+              if (refreshToken)
+                await fetch(`${API}/api/auth/logout`, {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({ refreshToken }),
+                });
+            } finally {
+              await clearAuthSession();
+              await sessionStorage.remove("activeHomeId");
+              await offlineQueue.clear();
+              onLogout();
+            }
           }}
         >
           <Text style={styles.link}>Salir</Text>
         </Pressable>
       </View>
+      <HomeSwitcher
+        homes={homes.data}
+        activeHomeId={home.id}
+        onSelect={selectHome}
+        onCreate={() => setHomeCreateOpen(true)}
+      />
       <ScrollView
         horizontal
         showsHorizontalScrollIndicator={false}
@@ -3260,6 +4108,14 @@ function HomeApp({ onLogout }: { onLogout: () => void }) {
           <Text style={styles.secondaryAccessText}>
             Recordatorios{reminderCount ? ` (${reminderCount})` : ""}
           </Text>
+        </Pressable>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Abrir privacidad y cuenta"
+          style={styles.secondaryAccessButton}
+          onPress={() => setShowSettings(true)}
+        >
+          <Text style={styles.secondaryAccessText}>Cuenta</Text>
         </Pressable>
       </ScrollView>
       <ScrollView
@@ -3358,6 +4214,62 @@ function HomeApp({ onLogout }: { onLogout: () => void }) {
         onClose={() => setCreateOpen(false)}
         onSave={() => add.mutate()}
       />
+      <Modal
+        visible={homeCreateOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setHomeCreateOpen(false)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalCard}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle} accessibilityRole="header">
+                Crear otro hogar
+              </Text>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Cerrar creación de hogar"
+                style={styles.closeButton}
+                onPress={() => setHomeCreateOpen(false)}
+              >
+                <Text style={styles.closeButtonText}>×</Text>
+              </Pressable>
+            </View>
+            <Text style={styles.fieldLabel}>Nombre</Text>
+            <TextInput
+              style={styles.input}
+              accessibilityLabel="Nombre del nuevo hogar"
+              placeholder="Ej. Casa del Olivo"
+              value={homeName}
+              onChangeText={setHomeName}
+            />
+            <View style={styles.modalActions}>
+              <AccessibleButton
+                label="Cancelar"
+                style={styles.secondaryButton}
+                textStyle={styles.secondaryButtonText}
+                onPress={() => setHomeCreateOpen(false)}
+              />
+              <AccessibleButton
+                label="Crear hogar"
+                busy={createHome.isPending}
+                disabled={!homeName.trim()}
+                style={styles.button}
+                textStyle={styles.buttonText}
+                onPress={() => createHome.mutate()}
+              />
+            </View>
+          </View>
+        </View>
+      </Modal>
+      <JoinInvitationModal
+        visible={joinInvitationOpen}
+        token={invitationToken}
+        isJoining={acceptInvitation.isPending}
+        onToken={setInvitationToken}
+        onClose={() => setJoinInvitationOpen(false)}
+        onJoin={() => acceptInvitation.mutate()}
+      />
     </SafeAreaView>
   );
 }
@@ -3382,10 +4294,20 @@ function Root() {
   const [ready, setReady] = useState(false),
     [logged, setLogged] = useState(false);
   useEffect(() => {
-    sessionStorage.get("accessToken").then((x) => {
+    const expireSession = () => {
+      void offlineQueue.clear();
+      void sessionStorage.remove("activeHomeId");
+      client.clear();
+      setLogged(false);
+    };
+    unauthorizedListener = expireSession;
+    getAccessToken().then((x) => {
       setLogged(!!x);
       setReady(true);
     });
+    return () => {
+      if (unauthorizedListener === expireSession) unauthorizedListener = null;
+    };
   }, []);
   if (!ready) return <ActivityIndicator style={{ flex: 1 }} />;
   return logged ? (
@@ -3638,6 +4560,12 @@ const styles = StyleSheet.create({
     padding: 22,
     gap: 10,
   },
+  modalScrollContent: {
+    flexGrow: 1,
+    justifyContent: "center",
+    alignItems: "center",
+    padding: 20,
+  },
   modalHeader: {
     flexDirection: "row",
     alignItems: "center",
@@ -3673,6 +4601,53 @@ const styles = StyleSheet.create({
     backgroundColor: "#E9E7DF",
   },
   secondaryButtonText: { color: "#405148", fontWeight: "700" },
+  accountLinkButton: { marginTop: 10, paddingHorizontal: 10 },
+  settingsContent: { gap: 12, paddingBottom: 40 },
+  dangerHelp: { color: "#69776F", lineHeight: 21, marginBottom: 8 },
+  dangerButton: {
+    marginTop: 16,
+    paddingHorizontal: 18,
+    paddingVertical: 13,
+    borderRadius: 14,
+    alignItems: "center",
+    backgroundColor: "#A3523F",
+  },
+  dangerButtonText: { color: "#FFF", fontWeight: "800" },
+  memberHeader: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    justifyContent: "space-between",
+    gap: 12,
+  },
+  memberIdentity: { flex: 1 },
+  roleBadge: {
+    borderRadius: 999,
+    backgroundColor: "#DDEBE2",
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+  },
+  roleBadgeText: { color: "#2F6A4F", fontSize: 12, fontWeight: "800" },
+  memberActions: { flexDirection: "row", flexWrap: "wrap", gap: 8, marginTop: 12 },
+  memberRemoveButton: {
+    minHeight: 44,
+    justifyContent: "center",
+    borderRadius: 14,
+    paddingHorizontal: 16,
+    backgroundColor: "#F4DDD7",
+  },
+  memberRemoveText: { color: "#873E30", fontWeight: "800" },
+  noticeCard: {
+    borderRadius: 16,
+    backgroundColor: "#EEF1EC",
+    padding: 14,
+  },
+  invitationResult: { gap: 8, marginTop: 12 },
+  invitationLink: {
+    borderRadius: 12,
+    backgroundColor: "#EEF1EC",
+    color: "#2F6A4F",
+    padding: 12,
+  },
   disabledButton: { opacity: 0.5 },
   inventoryHeader: {
     flexDirection: "row",

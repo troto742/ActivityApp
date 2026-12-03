@@ -1,0 +1,47 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: homemanager
+      POSTGRES_USER: homemanager
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Define POSTGRES_PASSWORD}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U homemanager -d homemanager"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      ASPNETCORE_FORWARDEDHEADERS_ENABLED: "true"
+      ConnectionStrings__Postgres: Host=postgres;Port=5432;Database=homemanager;Username=homemanager;Password=${POSTGRES_PASSWORD}
+      Jwt__Key: ${JWT_KEY:?Define JWT_KEY with at least 32 bytes}
+      Cors__AllowedOrigins__0: ${PUBLIC_APP_ORIGIN:?Define PUBLIC_APP_ORIGIN}
+      Database__MigrateOnStartup: "true"
+      AttachmentStorage__Root: /app/App_Data/issue-attachments
+      DocumentStorage__Root: /app/App_Data/documents
+      PasswordReset__Smtp__Host: ${SMTP_HOST:-}
+      PasswordReset__Smtp__Port: ${SMTP_PORT:-587}
+      PasswordReset__Smtp__EnableSsl: ${SMTP_ENABLE_SSL:-true}
+      PasswordReset__Smtp__From: ${SMTP_FROM:-}
+      PasswordReset__Smtp__Username: ${SMTP_USERNAME:-}
+      PasswordReset__Smtp__Password: ${SMTP_PASSWORD:-}
+    ports:
+      - "127.0.0.1:5080:8080"
+    volumes:
+      - private_data:/app/App_Data
+
+volumes:
+  postgres_data:
+  private_data:

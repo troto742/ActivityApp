@@ -9,16 +9,18 @@
     "@react-native-async-storage/async-storage": "2.2.0",
     "@react-native-community/netinfo": "12.0.1",
     "@tanstack/react-query": "^5.107.1",
-    "expo": "~58.0.26",
+    "expo": "~58.1.1",
     "expo-camera": "~58.0.14",
     "expo-constants": "~58.0.16",
+    "expo-dev-client": "~58.0.22",
     "expo-document-picker": "~58.0.5",
     "expo-file-system": "~58.0.14",
     "expo-linking": "~58.0.17",
-    "expo-notifications": "~58.1.9",
-    "expo-router": "~58.0.32",
+    "expo-notifications": "~58.1.11",
+    "expo-router": "~58.0.34",
     "expo-secure-store": "^58.0.3",
-    "expo-sharing": "~58.0.23",
+    "expo-sharing": "~58.0.24",
+    "expo-splash-screen": "~58.0.15",
     "expo-status-bar": "~58.0.5",
     "react": "19.3.0",
     "react-dom": "19.3.0",
@@ -30,13 +32,14 @@
     "zustand": "^5.1.0"
   },
   "devDependencies": {
+    "@playwright/test": "^1.65.2",
     "@testing-library/react-native": "^14.1.0",
     "@types/jest": "30.0.0",
     "@types/react": "~19.3.0",
     "eslint": "^9.0.0",
     "eslint-config-expo": "~58.0.4",
     "jest": "~30.5.2",
-    "jest-expo": "~58.0.15",
+    "jest-expo": "~58.0.16",
     "typescript": "~6.0.3"
   },
   "scripts": {
@@ -45,10 +48,21 @@
     "ios": "expo start --ios",
     "web": "expo start --web",
     "lint": "expo lint",
-    "test": "jest --runInBand"
+    "test": "jest --runInBand",
+    "test:e2e": "playwright test",
+    "export:e2e": "expo export --platform web --output-dir dist-e2e",
+    "eas:config": "npx eas-cli@latest config",
+    "build:development": "npx eas-cli@latest build --platform all --profile development",
+    "build:preview:android": "npx eas-cli@latest build --platform android --profile preview",
+    "build:preview:ios": "npx eas-cli@latest build --platform ios --profile preview",
+    "build:production": "npx eas-cli@latest build --platform all --profile production",
+    "submit:production": "npx eas-cli@latest submit --platform all --profile production"
   },
   "jest": {
-    "preset": "jest-expo"
+    "preset": "jest-expo",
+    "testPathIgnorePatterns": [
+      "/e2e/"
+    ]
   },
   "private": true
 }

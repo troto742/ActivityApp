@@ -2,7 +2,7 @@
 
 ## Estado actual
 
-El proyecto ha completado la **Fase 4: funciones complementarias** y ha iniciado la **Fase 5: calidad y publicación** con pruebas de integración del backend.
+El proyecto ha completado la **Fase 4: funciones complementarias** y el cierre técnico de la **Fase 5: calidad y publicación**. El repositorio está preparado para despliegue y builds; quedan únicamente operaciones externas con las cuentas de hosting, Expo, Apple y Google.
 
 Fecha de actualización: 3 de diciembre de 2026.
 
@@ -24,10 +24,7 @@ Implementado:
 
 Pendiente de endurecimiento:
 
-- Refresh tokens rotatorios.
-- Permisos configurables y autorización granular.
-- Recuperación de contraseña.
-- Edición completa del perfil y cambio entre varios hogares desde la interfaz.
+- Permisos configurables por recurso más allá de los roles Admin y Member.
 
 ### Fase 2 — Organización doméstica
 
@@ -112,12 +109,13 @@ Implementado en esta fase:
 
 Siguiente trabajo recomendado, en este orden:
 
-1. Preparar copias de seguridad y recuperación verificable.
-2. Preparar publicación Android/iOS.
+1. Vincular el proyecto con la cuenta Expo y configurar la URL HTTPS de producción.
+2. Ejecutar builds internos Android/iOS y completar pruebas en dispositivos físicos.
+3. Crear las fichas de Google Play y App Store Connect y realizar el envío a pruebas cerradas.
 
 ## Fase 5 — Calidad y publicación
 
-Iniciada.
+Cierre técnico completado. Pendiente de ejecución externa: despliegue HTTPS, builds firmados, pruebas en dispositivos y envío a tiendas.
 
 Implementado:
 
@@ -150,6 +148,37 @@ Implementado:
 - Identificador de correlación por petición, registro estructurado de estado y latencia y cabeceras HTTP defensivas.
 - Comprobaciones separadas de proceso vivo y disponibilidad real de PostgreSQL.
 - Pruebas de integración para salud, cabeceras, correlación, validación y límite de autenticación.
+- Copias conjuntas de PostgreSQL y archivos privados con manifiesto SHA-256.
+- Restauración en una base alternativa y prueba de recuperación aislada y eliminable.
+- Documentación de retención, almacenamiento externo, cifrado y recuperación operativa.
+- Identidad visual, identificadores nativos y pantalla de arranque de Home Manager.
+- Perfiles Expo Build para desarrollo, simulador, preview y producción con versionado remoto.
+- Preflight automatizado y guía para firma, pruebas internas y envío a Google Play y App Store Connect.
+- Eliminación de cuenta con contraseña y confirmación explícita desde un acceso secundario.
+- Revocación de tokens de cuentas eliminadas, limpieza de hogares exclusivos y sucesión administrativa en hogares compartidos.
+- Borradores de privacidad, declaración de datos y ficha de tiendas pendientes únicamente de datos legales y URLs públicas.
+- Refresh tokens rotatorios almacenados mediante hash, con detección de reutilización y revocación de la familia comprometida.
+- Renovación automática de sesión en móvil y web, almacenamiento seguro y revocación del refresh token al cerrar sesión.
+- Pruebas de integración y cliente para rotación, reutilización, cierre y renovación concurrente de sesión.
+- Selector accesible de hogar activo con persistencia local, cambio seguro del contexto de consultas y SignalR y creación de hogares adicionales mediante modal.
+- Edición de nombre y correo con reautenticación, y cambio de contraseña desde la interfaz de cuenta.
+- Versión de seguridad incluida en cada JWT para invalidar inmediatamente todas las sesiones al cambiar la contraseña.
+- Pruebas de perfil, correo duplicado, contraseña y revocación conjunta de JWT y refresh tokens.
+- Gestión de miembros y roles Admin/Member desde un acceso secundario, con promoción, degradación, salida y expulsión autorizadas en backend.
+- Protección transaccional del último administrador y limpieza de asignaciones, recordatorios, permisos y documentos privados al retirar un miembro.
+- Pruebas de autorización para cambios de rol, pérdida de acceso y conservación obligatoria de una persona administradora.
+- Invitaciones creadas desde la gestión de miembros mediante enlaces profundos `homemanager://`, reutilizables hasta su aceptación y con caducidad de siete días.
+- Aceptación desde enlace o token en móvil y web, selección automática del hogar incorporado y comprobación del correo destinatario en backend.
+- Pruebas de enlaces, correo incorrecto, reutilización previa, aceptación única y rechazo de miembros ya incorporados.
+- Recuperación de contraseña con tokens aleatorios de un solo uso, hash en PostgreSQL, caducidad configurable y entrega SMTP en producción.
+- Apertura mediante enlace profundo `homemanager://reset-password` o token manual, y revocación inmediata de JWT y refresh tokens al restablecer.
+- Pruebas de sustitución de solicitudes anteriores, uso único, política de contraseña y cierre de sesiones existentes.
+- Imagen Docker multi-stage del backend ejecutada como usuario no privilegiado y con healthcheck de disponibilidad.
+- Plantilla de producción con PostgreSQL, migraciones controladas, volúmenes persistentes y exposición local para proxy HTTPS.
+- CORS configurable por origen en producción y Swagger deshabilitado fuera de entornos de desarrollo y pruebas.
+- Integración continua para compilar y probar backend, cliente Expo, exportación web e imagen Docker en cada pull request y cambio de `main`.
+- Revisión semanal automatizada de dependencias NuGet, npm, GitHub Actions e imágenes Docker mediante Dependabot.
+- Prueba E2E con Chromium del registro, creación de hogar, cierre de sesión y nuevo acceso contra API y PostgreSQL desechables.
 
 Debe incluir:
 

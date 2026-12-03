@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Http.Connections;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.SignalR.Client;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using Testcontainers.PostgreSql;
 
 namespace HomeManager.Api.IntegrationTests;
@@ -26,10 +27,18 @@ public sealed class ApiFixture : IAsyncLifetime
         {
             builder.UseEnvironment("Testing");
             builder.UseSetting("ConnectionStrings:Postgres", _postgres.GetConnectionString());
+            builder.UseSetting("Security:AuthPermitLimit", "1000");
             if (settings is null) return;
             foreach (var setting in settings)
                 builder.UseSetting(setting.Key, setting.Value);
         });
+    }
+
+    public async Task<T> QueryDatabase<T>(Func<AppDbContext, Task<T>> query)
+    {
+        if (_factory is null) throw new InvalidOperationException("La API de pruebas aún no está iniciada.");
+        using var scope = _factory.Services.CreateScope();
+        return await query(scope.ServiceProvider.GetRequiredService<AppDbContext>());
     }
 
     public HubConnection CreateHubConnection(string token)
@@ -59,7 +68,7 @@ public sealed class ApiFixture : IAsyncLifetime
 
     public async Task DisposeAsync()
     {
-        Client.Dispose();
+        Client?.Dispose();
         if (_factory is not null) await _factory.DisposeAsync();
         await _postgres.DisposeAsync();
     }

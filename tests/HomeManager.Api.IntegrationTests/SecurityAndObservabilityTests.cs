@@ -47,6 +47,21 @@ public sealed class SecurityAndObservabilityTests(ApiFixture fixture)
         Assert.Matches("^[a-f0-9]{32}$", actualId);
     }
 
+    [Fact]
+    public async Task Cors_AllowsExpoOnAnyLoopbackDevelopmentPort()
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Options, "/api/homes");
+        request.Headers.Add("Origin", "http://localhost:8082");
+        request.Headers.Add("Access-Control-Request-Method", "GET");
+
+        var response = await fixture.Client.SendAsync(request);
+
+        Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
+        Assert.Equal(
+            "http://localhost:8082",
+            response.Headers.GetValues("Access-Control-Allow-Origin").Single());
+    }
+
     [Theory]
     [InlineData("", "persona@example.com", "contraseña-segura")]
     [InlineData("Persona", "correo-no-valido", "contraseña-segura")]
