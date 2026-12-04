@@ -6,6 +6,7 @@ Este documento recoge los cambios relevantes de Home Manager. Se mantiene siguie
 
 ### Añadido
 
+- Selector rápido de alimentos en Compras con verduras, frutas, proteínas veganas, despensa vegana y alimentación general; permite añadir varios seguidos y evita duplicados visibles.
 - Confirmación integrada de recepción al registrar una compra, que crea o actualiza el producto de inventario sin introducirlo dos veces.
 - Mensaje de error visible al añadir productos y prueba de regresión para múltiples artículos dentro de una misma lista.
 - Presupuesto mensual compartido por hogar con ingresos individualizados, gastos agrupados en veinte categorías y categoría personalizada.
