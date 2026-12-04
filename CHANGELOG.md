@@ -7,6 +7,7 @@ Este documento recoge los cambios relevantes de Home Manager. Se mantiene siguie
 ### Añadido
 
 - Página de registro de cambios del proyecto.
+- Selector de tareas domésticas habituales al crear una tarea, con alternativa de texto libre y hora configurable.
 - Regla de desarrollo que obliga a actualizar este documento en cada bloque de trabajo.
 - Scripts para respaldar PostgreSQL y los archivos privados con manifiesto y hashes SHA-256.
 - Restauración segura en una base alternativa y prueba automática de recuperación sobre destinos temporales.
@@ -48,6 +49,7 @@ Este documento recoge los cambios relevantes de Home Manager. Se mantiene siguie
 - El estado del proyecto identifica la Fase 4 como completada y la Fase 5 como cierre técnico, sin presentar fases ya terminadas como trabajo activo.
 - El README señala el despliegue HTTPS y los builds firmados como siguiente hito externo y enlaza su procedimiento.
 - La pantalla principal estrena una identidad pastel rosada y lila, una cabecera con mayor jerarquía, navegación adaptable y un estado vacío más cálido.
+- Las fechas límite y los recordatorios de tareas usan ahora la hora indicada por la persona usuaria en vez de fijarse siempre a mediodía.
 
 ### Corregido
 
