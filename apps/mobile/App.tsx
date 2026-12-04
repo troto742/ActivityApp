@@ -1874,6 +1874,13 @@ function ShoppingBoard({
     listId: string;
     item: ShoppingItem;
   }>();
+  const [editTarget, setEditTarget] = useState<{
+    listId: string;
+    item: ShoppingItem;
+  }>();
+  const [editItemName, setEditItemName] = useState("");
+  const [editItemQuantity, setEditItemQuantity] = useState("1");
+  const [editItemUnit, setEditItemUnit] = useState("unidad");
   const [purchasePrice, setPurchasePrice] = useState("");
   const [confirmInventory, setConfirmInventory] = useState(true);
   const refresh = () =>
@@ -1937,6 +1944,42 @@ function ShoppingBoard({
       qc.invalidateQueries({ queryKey: ["alerts", homeId] });
     },
   });
+  const updateItem = useMutation({
+    mutationFn: ({
+      listId,
+      item,
+      name,
+      quantity,
+      unit,
+    }: {
+      listId: string;
+      item: ShoppingItem;
+      name: string;
+      quantity: number;
+      unit: string;
+    }) =>
+      queueableRequest(
+        homeId,
+        `/api/homes/${homeId}/shopping-lists/${listId}/items/${item.id}`,
+        {
+          method: "PATCH",
+          body: JSON.stringify({
+            isPurchased: item.isPurchased,
+            actualPrice: item.actualPrice ?? null,
+            name,
+            quantity,
+            unit,
+          }),
+        },
+      ),
+    onSuccess: () => {
+      setEditTarget(undefined);
+      refresh();
+      qc.invalidateQueries({ queryKey: ["budget", homeId] });
+    },
+    onError: (error) =>
+      Alert.alert("No se pudo modificar el producto", messageFrom(error)),
+  });
   const removeItem = useMutation({
     mutationFn: ({ listId, itemId }: { listId: string; itemId: string }) =>
       queueableRequest(
@@ -1985,6 +2028,12 @@ function ShoppingBoard({
       ?.items.map((item) => item.name) ?? [];
   const customAlreadyAdded =
     !!itemName.trim() && hasShoppingItem(activeItemNames, itemName);
+  const numericEditItemQuantity = Number(editItemQuantity.replace(",", "."));
+  const validEditItem =
+    !!editItemName.trim() &&
+    !!editItemUnit.trim() &&
+    Number.isFinite(numericEditItemQuantity) &&
+    numericEditItemQuantity > 0;
   const numericItemQuantity = Number(itemQuantity.replace(",", "."));
   const validItemQuantity = numericItemQuantity > 0;
   if (isLoading) return <ActivityIndicator />;
@@ -2098,26 +2147,42 @@ function ShoppingBoard({
                   </View>
                 </Pressable>
                 {!item.isReceived && (
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={`Borrar ${item.name}`}
-                    style={styles.shoppingDeleteButton}
-                    disabled={removeItem.isPending}
-                    onPress={() =>
-                      confirmDestructiveAction(
-                        "Borrar producto",
-                        `¿Quieres quitar “${item.name}” de esta lista?`,
-                        "Borrar",
-                        () =>
-                          removeItem.mutate({
-                            listId: list.id,
-                            itemId: item.id,
-                          }),
-                      )
-                    }
-                  >
-                    <Text style={styles.shoppingDeleteText}>×</Text>
-                  </Pressable>
+                  <View style={styles.shoppingItemActions}>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={`Editar ${item.name}`}
+                      style={styles.shoppingEditButton}
+                      disabled={updateItem.isPending}
+                      onPress={() => {
+                        setEditTarget({ listId: list.id, item });
+                        setEditItemName(item.name);
+                        setEditItemQuantity(String(item.quantity));
+                        setEditItemUnit(item.unit);
+                      }}
+                    >
+                      <Text style={styles.shoppingEditText}>Editar</Text>
+                    </Pressable>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={`Borrar ${item.name}`}
+                      style={styles.shoppingDeleteButton}
+                      disabled={removeItem.isPending}
+                      onPress={() =>
+                        confirmDestructiveAction(
+                          "Borrar producto",
+                          `¿Quieres quitar “${item.name}” de esta lista?`,
+                          "Borrar",
+                          () =>
+                            removeItem.mutate({
+                              listId: list.id,
+                              itemId: item.id,
+                            }),
+                        )
+                      }
+                    >
+                      <Text style={styles.shoppingDeleteText}>×</Text>
+                    </Pressable>
+                  </View>
                 )}
               </View>
             ))}
@@ -2340,6 +2405,125 @@ function ShoppingBoard({
               </Pressable>
             </View>
             </ScrollView>
+          </View>
+        </View>
+      </Modal>
+      <Modal
+        visible={!!editTarget}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setEditTarget(undefined)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalCard}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>Modificar producto</Text>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Cerrar edición del producto"
+                style={styles.closeButton}
+                onPress={() => setEditTarget(undefined)}
+              >
+                <Text style={styles.closeButtonText}>×</Text>
+              </Pressable>
+            </View>
+            <Text style={styles.fieldLabel}>Nombre</Text>
+            <TextInput
+              autoFocus
+              accessibilityLabel="Nombre del producto"
+              style={styles.input}
+              value={editItemName}
+              onChangeText={setEditItemName}
+            />
+            <Text style={styles.fieldLabel}>Cantidad</Text>
+            <View style={styles.shoppingQuantityRow}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Reducir cantidad del producto"
+                style={styles.shoppingQuantityButton}
+                onPress={() =>
+                  setEditItemQuantity(
+                    String(Math.max(0.1, (numericEditItemQuantity || 1) - 1)),
+                  )
+                }
+              >
+                <Text style={styles.shoppingQuantityButtonText}>−</Text>
+              </Pressable>
+              <TextInput
+                accessibilityLabel="Cantidad editada del producto"
+                style={styles.shoppingQuantityInput}
+                keyboardType="decimal-pad"
+                value={editItemQuantity}
+                onChangeText={setEditItemQuantity}
+              />
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Aumentar cantidad del producto"
+                style={styles.shoppingQuantityButton}
+                onPress={() =>
+                  setEditItemQuantity(
+                    String((numericEditItemQuantity || 0) + 1),
+                  )
+                }
+              >
+                <Text style={styles.shoppingQuantityButtonText}>＋</Text>
+              </Pressable>
+            </View>
+            <Text style={styles.fieldLabel}>Unidad</Text>
+            <View style={styles.shoppingUnitRow}>
+              {shoppingUnits.map((unit) => (
+                <Pressable
+                  key={unit}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: editItemUnit === unit }}
+                  style={[
+                    styles.shoppingUnitChip,
+                    editItemUnit === unit && styles.shoppingUnitChipActive,
+                  ]}
+                  onPress={() => setEditItemUnit(unit)}
+                >
+                  <Text
+                    style={[
+                      styles.shoppingUnitText,
+                      editItemUnit === unit && styles.shoppingUnitTextActive,
+                    ]}
+                  >
+                    {unit}
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
+            <TextInput
+              accessibilityLabel="Unidad personalizada del producto"
+              style={styles.input}
+              placeholder="Otra unidad, por ejemplo cajas"
+              value={editItemUnit}
+              onChangeText={setEditItemUnit}
+            />
+            <View style={styles.modalActions}>
+              <AccessibleButton
+                label="Cancelar"
+                style={styles.secondaryButton}
+                textStyle={styles.secondaryButtonText}
+                onPress={() => setEditTarget(undefined)}
+              />
+              <AccessibleButton
+                label="Guardar cambios"
+                busy={updateItem.isPending}
+                disabled={!editTarget || !validEditItem}
+                style={styles.button}
+                textStyle={styles.buttonText}
+                onPress={() =>
+                  editTarget &&
+                  updateItem.mutate({
+                    ...editTarget,
+                    name: editItemName.trim(),
+                    quantity: numericEditItemQuantity,
+                    unit: editItemUnit.trim(),
+                  })
+                }
+              />
+            </View>
           </View>
         </View>
       </Modal>
@@ -5759,6 +5943,15 @@ const styles = StyleSheet.create({
   shoppingName: { flex: 1, color: "#34483E", fontSize: 15 },
   shoppingAmount: { alignItems: "flex-end", gap: 2 },
   shoppingPrice: { color: "#755B78", fontWeight: "800" },
+  shoppingItemActions: { flexDirection: "row", alignItems: "center", gap: 5 },
+  shoppingEditButton: {
+    minHeight: 44,
+    justifyContent: "center",
+    paddingHorizontal: 10,
+    borderRadius: 16,
+    backgroundColor: "#F1E8F4",
+  },
+  shoppingEditText: { color: "#654E6B", fontSize: 12, fontWeight: "800" },
   shoppingDeleteButton: {
     width: 44,
     height: 44,

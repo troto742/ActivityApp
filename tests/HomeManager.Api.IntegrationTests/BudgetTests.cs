@@ -69,6 +69,8 @@ public sealed class BudgetTests(ApiFixture fixture)
 
         (await SendJson(owner.Token, HttpMethod.Patch, $"/api/homes/{homeId}/shopping-lists/{listId}/items/{itemId}", update)).EnsureSuccessStatusCode();
         (await SendJson(owner.Token, HttpMethod.Patch, $"/api/homes/{homeId}/shopping-lists/{listId}/items/{itemId}", update)).EnsureSuccessStatusCode();
+        var editReceived = await SendJson(owner.Token, HttpMethod.Patch, $"/api/homes/{homeId}/shopping-lists/{listId}/items/{itemId}", new { isPurchased = true, actualPrice = 6.50m, name = "Otro producto", quantity = 1, unit = "unidad" });
+        Assert.Equal(HttpStatusCode.BadRequest, editReceived.StatusCode);
 
         var productsResponse = await Send(owner.Token, HttpMethod.Get, $"/api/homes/{homeId}/products");
         productsResponse.EnsureSuccessStatusCode();
@@ -110,6 +112,13 @@ public sealed class BudgetTests(ApiFixture fixture)
         firstItem.EnsureSuccessStatusCode();
         var firstItemId = (await firstItem.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
         (await SendJson(owner.Token, HttpMethod.Post, $"/api/homes/{homeId}/shopping-lists/{listId}/items", new { name = "Pan", quantity = 2, unit = "unidad" })).EnsureSuccessStatusCode();
+
+        var edited = await SendJson(owner.Token, HttpMethod.Patch, $"/api/homes/{homeId}/shopping-lists/{listId}/items/{firstItemId}", new { isPurchased = false, actualPrice = (decimal?)null, name = "Leche de avena", quantity = 3, unit = "litros" });
+        edited.EnsureSuccessStatusCode();
+        var editedItem = await edited.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("Leche de avena", editedItem.GetProperty("name").GetString());
+        Assert.Equal(3m, editedItem.GetProperty("quantity").GetDecimal());
+        Assert.Equal("litros", editedItem.GetProperty("unit").GetString());
 
         var response = await Send(owner.Token, HttpMethod.Get, $"/api/homes/{homeId}/shopping-lists");
         response.EnsureSuccessStatusCode();
