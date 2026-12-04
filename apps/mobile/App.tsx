@@ -1865,6 +1865,8 @@ function ShoppingBoard({
   const [activeList, setActiveList] = useState<string>();
   const [itemName, setItemName] = useState("");
   const [itemQuantity, setItemQuantity] = useState("1");
+  const [expandedShoppingGroup, setExpandedShoppingGroup] =
+    useState<string>();
   const [itemUnit, setItemUnit] = useState<(typeof shoppingUnits)[number]>(
     "unidad",
   );
@@ -2153,11 +2155,13 @@ function ShoppingBoard({
             </View>
             <ScrollView contentContainerStyle={styles.shoppingPresetContent}>
               <Text style={styles.shoppingPresetHelp}>
-              Toca un alimento para añadirlo directamente. Puedes incorporar
-              varios sin cerrar esta ventana.
-            </Text>
-            <Text style={styles.fieldLabel}>Cantidad del siguiente producto</Text>
-            <View style={styles.shoppingQuantityRow}>
+                Abre una categoría y toca un producto para añadirlo. Puedes
+                incorporar varios sin cerrar esta ventana.
+              </Text>
+              <Text style={styles.fieldLabel}>
+                Cantidad del siguiente producto
+              </Text>
+              <View style={styles.shoppingQuantityRow}>
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="Reducir cantidad"
@@ -2187,8 +2191,8 @@ function ShoppingBoard({
               >
                 <Text style={styles.shoppingQuantityButtonText}>＋</Text>
               </Pressable>
-            </View>
-            <View style={styles.shoppingUnitRow}>
+              </View>
+              <View style={styles.shoppingUnitRow}>
               {shoppingUnits.map((unit) => (
                 <Pressable
                   key={unit}
@@ -2210,12 +2214,30 @@ function ShoppingBoard({
                   </Text>
                 </Pressable>
               ))}
-            </View>
-            {shoppingFoodPresets.map((group) => (
+              </View>
+              {shoppingFoodPresets.map((group) => (
               <View key={group.title} style={styles.shoppingPresetGroup}>
-                <Text style={styles.shoppingPresetTitle}>{group.title}</Text>
-                <View style={styles.shoppingPresetItems}>
-                  {group.items.map((preset) => {
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={`${expandedShoppingGroup === group.title ? "Cerrar" : "Abrir"} categoría ${group.title}`}
+                  accessibilityState={{
+                    expanded: expandedShoppingGroup === group.title,
+                  }}
+                  style={styles.shoppingPresetHeader}
+                  onPress={() =>
+                    setExpandedShoppingGroup((current) =>
+                      current === group.title ? undefined : group.title,
+                    )
+                  }
+                >
+                  <Text style={styles.shoppingPresetTitle}>{group.title}</Text>
+                  <Text style={styles.shoppingPresetChevron}>
+                    {expandedShoppingGroup === group.title ? "⌃" : "⌄"}
+                  </Text>
+                </Pressable>
+                {expandedShoppingGroup === group.title && (
+                  <View style={styles.shoppingPresetItems}>
+                    {group.items.map((preset) => {
                     const alreadyAdded = hasShoppingItem(
                       activeItemNames,
                       preset,
@@ -2265,10 +2287,11 @@ function ShoppingBoard({
                         </Text>
                       </Pressable>
                     );
-                  })}
-                </View>
+                    })}
+                  </View>
+                )}
               </View>
-            ))}
+              ))}
             <Text style={styles.fieldLabel}>Otro producto</Text>
             <TextInput
               style={styles.input}
@@ -5789,14 +5812,35 @@ const styles = StyleSheet.create({
   shoppingUnitChipActive: { backgroundColor: "#DCC9E5" },
   shoppingUnitText: { color: "#725C76", fontWeight: "700" },
   shoppingUnitTextActive: { color: "#4E3653", fontWeight: "900" },
-  shoppingPresetGroup: { gap: 7 },
+  shoppingPresetGroup: {
+    gap: 7,
+    borderRadius: 16,
+    backgroundColor: "#FAF5FB",
+    borderWidth: 1,
+    borderColor: "#EADFEB",
+    overflow: "hidden",
+  },
+  shoppingPresetHeader: {
+    minHeight: 48,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingHorizontal: 14,
+  },
   shoppingPresetTitle: {
     color: "#5C4861",
     fontSize: 13,
     fontWeight: "900",
     textTransform: "uppercase",
   },
-  shoppingPresetItems: { flexDirection: "row", flexWrap: "wrap", gap: 7 },
+  shoppingPresetChevron: { color: "#755B78", fontSize: 22, fontWeight: "900" },
+  shoppingPresetItems: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: 7,
+    paddingHorizontal: 10,
+    paddingBottom: 10,
+  },
   shoppingPresetChip: {
     minHeight: 44,
     justifyContent: "center",

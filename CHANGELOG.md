@@ -10,6 +10,7 @@ Este documento recoge los cambios relevantes de Home Manager. Se mantiene siguie
 
 ### Añadido
 
+- Categorías desplegables de Jardín, Papelería y Comida para perro en el selector rápido de Compras, con productos habituales listos para añadir.
 - Selector rápido de Compras con verduras, frutas, opciones veganas, carne y pescado, alimentación general y un catálogo completo de limpieza; permite indicar cantidad y unidad, añadir varios seguidos y evita duplicados visibles.
 - Borrado confirmado de productos y listas de compra completas; conserva inventario y gastos históricos de artículos ya recibidos y elimina los movimientos provisionales.
 - Confirmación integrada de recepción al registrar una compra, que crea o actualiza el producto de inventario sin introducirlo dos veces.
