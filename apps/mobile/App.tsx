@@ -50,6 +50,10 @@ import {
   getPasswordResetToken,
 } from "./invitationLink";
 import { createOfflineQueue } from "./offlineQueue";
+import {
+  hasShoppingItem,
+  shoppingFoodPresets,
+} from "./shoppingPresets";
 
 const API =
   process.env.EXPO_PUBLIC_API_URL ??
@@ -1867,14 +1871,13 @@ function ShoppingBoard({
   const refresh = () =>
     qc.invalidateQueries({ queryKey: ["shopping-lists", homeId] });
   const addItem = useMutation({
-    mutationFn: () =>
+    mutationFn: (name: string) =>
       request(`/api/homes/${homeId}/shopping-lists/${activeList}/items`, {
         method: "POST",
-        body: JSON.stringify({ name: itemName, quantity: 1, unit: "unidad" }),
+        body: JSON.stringify({ name, quantity: 1, unit: "unidad" }),
       }),
     onSuccess: () => {
       setItemName("");
-      setActiveList(undefined);
       refresh();
     },
     onError: (error) =>
@@ -1930,6 +1933,12 @@ function ShoppingBoard({
       ),
     onSuccess: refresh,
   });
+  const activeItemNames =
+    lists
+      .find((list) => list.id === activeList)
+      ?.items.map((item) => item.name) ?? [];
+  const customAlreadyAdded =
+    !!itemName.trim() && hasShoppingItem(activeItemNames, itemName);
   if (isLoading) return <ActivityIndicator />;
   if (!lists.length)
     return (
@@ -2035,9 +2044,9 @@ function ShoppingBoard({
         onRequestClose={() => setActiveList(undefined)}
       >
         <View style={styles.modalBackdrop}>
-          <View style={styles.modalCard}>
+          <View style={[styles.modalCard, styles.shoppingPresetModal]}>
             <View style={styles.modalHeader}>
-              <Text style={styles.modalTitle}>Añadir producto</Text>
+              <Text style={styles.modalTitle}>Añadir productos</Text>
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="Cerrar modal"
@@ -2047,35 +2056,94 @@ function ShoppingBoard({
                 <Text style={styles.closeButtonText}>×</Text>
               </Pressable>
             </View>
-            <Text style={styles.fieldLabel}>Producto solicitado</Text>
+            <ScrollView contentContainerStyle={styles.shoppingPresetContent}>
+              <Text style={styles.shoppingPresetHelp}>
+              Toca un alimento para añadirlo directamente. Puedes incorporar
+              varios sin cerrar esta ventana.
+            </Text>
+            {shoppingFoodPresets.map((group) => (
+              <View key={group.title} style={styles.shoppingPresetGroup}>
+                <Text style={styles.shoppingPresetTitle}>{group.title}</Text>
+                <View style={styles.shoppingPresetItems}>
+                  {group.items.map((preset) => {
+                    const alreadyAdded = hasShoppingItem(
+                      activeItemNames,
+                      preset,
+                    );
+                    const isAdding =
+                      addItem.isPending && addItem.variables === preset;
+                    return (
+                      <Pressable
+                        key={preset}
+                        accessibilityRole="button"
+                        accessibilityLabel={
+                          alreadyAdded
+                            ? `${preset}, ya añadido`
+                            : `Añadir ${preset}`
+                        }
+                        accessibilityState={{
+                          disabled: alreadyAdded || addItem.isPending,
+                        }}
+                        style={[
+                          styles.shoppingPresetChip,
+                          alreadyAdded && styles.shoppingPresetChipAdded,
+                        ]}
+                        disabled={alreadyAdded || addItem.isPending}
+                        onPress={() => addItem.mutate(preset)}
+                      >
+                        <Text
+                          style={[
+                            styles.shoppingPresetChipText,
+                            alreadyAdded && styles.shoppingPresetChipTextAdded,
+                          ]}
+                        >
+                          {alreadyAdded ? "✓ " : isAdding ? "… " : "＋ "}
+                          {preset}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              </View>
+            ))}
+            <Text style={styles.fieldLabel}>Otro producto</Text>
             <TextInput
-              autoFocus
               style={styles.input}
               placeholder="Ej. Leche"
               value={itemName}
               onChangeText={setItemName}
             />
+            {customAlreadyAdded && (
+              <Text style={styles.shoppingDuplicate}>
+                Este producto ya está en la lista.
+              </Text>
+            )}
             <View style={styles.modalActions}>
               <Pressable
                 style={styles.secondaryButton}
                 onPress={() => setActiveList(undefined)}
               >
-                <Text style={styles.secondaryButtonText}>Cancelar</Text>
+                <Text style={styles.secondaryButtonText}>Terminar</Text>
               </Pressable>
               <Pressable
                 style={[
                   styles.button,
-                  (!itemName.trim() || addItem.isPending) &&
+                  (!itemName.trim() ||
+                    customAlreadyAdded ||
+                    addItem.isPending) &&
                     styles.disabledButton,
                 ]}
-                disabled={!itemName.trim() || addItem.isPending}
-                onPress={() => addItem.mutate()}
+                disabled={
+                  !itemName.trim() || customAlreadyAdded || addItem.isPending
+                }
+                onPress={() => addItem.mutate(itemName.trim())}
               >
                 <Text style={styles.buttonText}>
                   {addItem.isPending ? "Añadiendo…" : "Añadir"}
                 </Text>
               </Pressable>
             </View>
+            </ScrollView>
           </View>
         </View>
       </Modal>
@@ -5476,6 +5544,33 @@ const styles = StyleSheet.create({
   shoppingName: { flex: 1, color: "#34483E", fontSize: 15 },
   shoppingAmount: { alignItems: "flex-end", gap: 2 },
   shoppingPrice: { color: "#755B78", fontWeight: "800" },
+  shoppingPresetModal: { maxHeight: "92%" },
+  shoppingPresetContent: { gap: 10, paddingBottom: 4 },
+  shoppingPresetHelp: { color: "#766779", lineHeight: 20 },
+  shoppingPresetGroup: { gap: 7 },
+  shoppingPresetTitle: {
+    color: "#5C4861",
+    fontSize: 13,
+    fontWeight: "900",
+    textTransform: "uppercase",
+  },
+  shoppingPresetItems: { flexDirection: "row", flexWrap: "wrap", gap: 7 },
+  shoppingPresetChip: {
+    minHeight: 44,
+    justifyContent: "center",
+    paddingHorizontal: 12,
+    borderRadius: 16,
+    backgroundColor: "#F1E8F4",
+    borderWidth: 1,
+    borderColor: "#E2D3E7",
+  },
+  shoppingPresetChipAdded: {
+    backgroundColor: "#E4F0E9",
+    borderColor: "#C9DED1",
+  },
+  shoppingPresetChipText: { color: "#654E6B", fontWeight: "700" },
+  shoppingPresetChipTextAdded: { color: "#47715B" },
+  shoppingDuplicate: { color: "#A34F69", fontSize: 12, marginTop: 2 },
   inventoryConfirmation: {
     minHeight: 58,
     flexDirection: "row",
