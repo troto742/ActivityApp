@@ -6,6 +6,8 @@ Este documento recoge los cambios relevantes de Home Manager. Se mantiene siguie
 
 ### Añadido
 
+- Confirmación integrada de recepción al registrar una compra, que crea o actualiza el producto de inventario sin introducirlo dos veces.
+- Mensaje de error visible al añadir productos y prueba de regresión para múltiples artículos dentro de una misma lista.
 - Presupuesto mensual compartido por hogar con ingresos individualizados, gastos agrupados en veinte categorías y categoría personalizada.
 - Resumen automático de ingresos, gastos y ahorro neto, con navegación entre meses y detalle de cada movimiento.
 - Vinculación de Compras con Presupuesto: el precio real de cada producto comprado genera un gasto y desmarcarlo lo retira sin duplicados.
