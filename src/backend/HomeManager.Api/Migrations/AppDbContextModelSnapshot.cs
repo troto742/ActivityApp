@@ -913,7 +913,7 @@ namespace HomeManager.Api.Migrations
                     b.HasOne("HomeManager.Api.ShoppingListItem", "ShoppingListItem")
                         .WithOne()
                         .HasForeignKey("HomeManager.Api.BudgetEntry", "ShoppingListItemId")
-                        .OnDelete(DeleteBehavior.Cascade);
+                        .OnDelete(DeleteBehavior.SetNull);
 
                     b.Navigation("ShoppingListItem");
                 });

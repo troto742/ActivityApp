@@ -768,7 +768,42 @@ secured.MapGet("/homes/{homeId:guid}/alerts", async (Guid homeId, int? days, Cla
 });
 secured.MapGet("/homes/{homeId:guid}/shopping-lists", async (Guid homeId, ClaimsPrincipal p, AppDbContext db) => { if(!await IsMember(db,homeId,p.UserId()))return Results.Forbid();return Results.Ok(await db.ShoppingLists.Where(x=>x.HomeId==homeId).OrderByDescending(x=>x.CreatedAt).Select(x=>new{x.Id,x.HomeId,x.Name,x.CreatedAt,items=x.Items.Select(i=>new{i.Id,i.ProductId,i.Name,i.Quantity,i.Unit,i.IsPurchased,i.IsReceived,i.AddedById,i.ActualPrice}).ToList()}).ToListAsync()); });
 secured.MapPost("/homes/{homeId:guid}/shopping-lists", async (Guid homeId, CreateShoppingListRequest input, ClaimsPrincipal p, AppDbContext db) => { if(!await IsMember(db,homeId,p.UserId()))return Results.Forbid();var list=new ShoppingList{HomeId=homeId,CreatedById=p.UserId(),Name=input.Name.Trim()};db.ShoppingLists.Add(list);await db.SaveChangesAsync();return Results.Created($"/api/homes/{homeId}/shopping-lists/{list.Id}",list); });
-secured.MapPost("/homes/{homeId:guid}/shopping-lists/{listId:guid}/items", async (Guid homeId, Guid listId, CreateShoppingItemRequest input, ClaimsPrincipal p, AppDbContext db) => { if(!await IsMember(db,homeId,p.UserId()))return Results.Forbid();if(!await db.ShoppingLists.AnyAsync(x=>x.Id==listId&&x.HomeId==homeId))return Results.NotFound();if(input.ProductId is not null&&!await db.Products.AnyAsync(x=>x.Id==input.ProductId&&x.HomeId==homeId))return Results.BadRequest(new{message="El producto no pertenece al hogar."});var item=new ShoppingListItem{ShoppingListId=listId,ProductId=input.ProductId,Name=input.Name.Trim(),Quantity=input.Quantity,Unit=input.Unit,AddedById=p.UserId()};db.ShoppingListItems.Add(item);await db.SaveChangesAsync();return Results.Created($"/api/homes/{homeId}/shopping-lists/{listId}/items/{item.Id}",new{item.Id,item.ShoppingListId,item.ProductId,item.Name,item.Quantity,item.Unit,item.IsPurchased,item.IsReceived,item.AddedById,item.ActualPrice}); });
+secured.MapDelete("/homes/{homeId:guid}/shopping-lists/{listId:guid}", async (Guid homeId, Guid listId, ClaimsPrincipal p, AppDbContext db) =>
+{
+    if(!await IsMember(db,homeId,p.UserId()))return Results.Forbid();
+    var list=await db.ShoppingLists.Include(x=>x.Items).SingleOrDefaultAsync(x=>x.Id==listId&&x.HomeId==homeId);if(list is null)return Results.NotFound();
+    var itemIds=list.Items.Select(x=>x.Id).ToArray();
+    var entries=await db.BudgetEntries.Where(x=>x.HomeId==homeId&&x.ShoppingListItemId!=null&&itemIds.Contains(x.ShoppingListItemId.Value)).ToListAsync();
+    var receivedIds=list.Items.Where(x=>x.IsReceived).Select(x=>x.Id).ToHashSet();
+    foreach(var entry in entries)
+    {
+        if(entry.ShoppingListItemId is Guid itemId&&receivedIds.Contains(itemId))entry.ShoppingListItemId=null;
+        else db.BudgetEntries.Remove(entry);
+    }
+    db.ShoppingLists.Remove(list);await db.SaveChangesAsync();return Results.NoContent();
+});
+secured.MapPost("/homes/{homeId:guid}/shopping-lists/{listId:guid}/items", async (Guid homeId, Guid listId, CreateShoppingItemRequest input, ClaimsPrincipal p, AppDbContext db) =>
+{
+    if(!await IsMember(db,homeId,p.UserId()))return Results.Forbid();
+    var name=input.Name?.Trim()??"";var unit=input.Unit?.Trim()??"";
+    if(string.IsNullOrWhiteSpace(name)||name.Length>120)return Results.BadRequest(new{message="El nombre del producto es obligatorio."});
+    if(input.Quantity<=0||input.Quantity>100_000)return Results.BadRequest(new{message="La cantidad debe ser mayor que cero."});
+    if(string.IsNullOrWhiteSpace(unit)||unit.Length>30)return Results.BadRequest(new{message="La unidad no es válida."});
+    if(!await db.ShoppingLists.AnyAsync(x=>x.Id==listId&&x.HomeId==homeId))return Results.NotFound();
+    if(input.ProductId is not null&&!await db.Products.AnyAsync(x=>x.Id==input.ProductId&&x.HomeId==homeId))return Results.BadRequest(new{message="El producto no pertenece al hogar."});
+    var item=new ShoppingListItem{ShoppingListId=listId,ProductId=input.ProductId,Name=name,Quantity=input.Quantity,Unit=unit,AddedById=p.UserId()};db.ShoppingListItems.Add(item);await db.SaveChangesAsync();
+    return Results.Created($"/api/homes/{homeId}/shopping-lists/{listId}/items/{item.Id}",new{item.Id,item.ShoppingListId,item.ProductId,item.Name,item.Quantity,item.Unit,item.IsPurchased,item.IsReceived,item.AddedById,item.ActualPrice});
+});
+secured.MapDelete("/homes/{homeId:guid}/shopping-lists/{listId:guid}/items/{itemId:guid}", async (Guid homeId, Guid listId, Guid itemId, ClaimsPrincipal p, AppDbContext db) =>
+{
+    if(!await IsMember(db,homeId,p.UserId()))return Results.Forbid();
+    var item=await db.ShoppingListItems.SingleOrDefaultAsync(x=>x.Id==itemId&&x.ShoppingListId==listId&&x.ShoppingList.HomeId==homeId);
+    if(item is null)return Results.NotFound();
+    if(item.IsReceived)return Results.BadRequest(new{message="El producto ya entró en inventario y se conserva como historial de compra."});
+    var linkedEntry=await db.BudgetEntries.SingleOrDefaultAsync(x=>x.HomeId==homeId&&x.ShoppingListItemId==itemId);
+    if(linkedEntry is not null)db.BudgetEntries.Remove(linkedEntry);
+    db.ShoppingListItems.Remove(item);await db.SaveChangesAsync();return Results.NoContent();
+});
 secured.MapPatch("/homes/{homeId:guid}/shopping-lists/{listId:guid}/items/{itemId:guid}", async (Guid homeId, Guid listId, Guid itemId, UpdateShoppingItemRequest input, ClaimsPrincipal p, AppDbContext db) =>
 {
     var userId=p.UserId();if(!await IsMember(db,homeId,userId))return Results.Forbid();

@@ -10,12 +10,22 @@ describe("sugerencias rápidas de compra", () => {
       expect.arrayContaining([
         "Verduras y hortalizas",
         "Proteínas veganas",
+        "Carne y pescado",
         "Despensa vegana",
         "Alimentación general",
+        "Limpieza del hogar",
       ]),
     );
     expect(shoppingFoodPresets.flatMap((group) => group.items)).toEqual(
-      expect.arrayContaining(["Tomates", "Tofu", "Bebida vegetal", "Pan"]),
+      expect.arrayContaining([
+        "Tomates",
+        "Tofu",
+        "Pechuga de pollo",
+        "Bebida vegetal",
+        "Pan",
+        "Detergente para ropa",
+        "Limpiador de baño",
+      ]),
     );
   });
 
