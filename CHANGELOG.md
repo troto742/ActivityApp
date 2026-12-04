@@ -6,6 +6,10 @@ Este documento recoge los cambios relevantes de Home Manager. Se mantiene siguie
 
 ### Añadido
 
+- Presupuesto mensual compartido por hogar con ingresos individualizados, gastos agrupados en veinte categorías y categoría personalizada.
+- Resumen automático de ingresos, gastos y ahorro neto, con navegación entre meses y detalle de cada movimiento.
+- Vinculación de Compras con Presupuesto: el precio real de cada producto comprado genera un gasto y desmarcarlo lo retira sin duplicados.
+- Pruebas de integración para cálculos mensuales, aislamiento entre hogares y sincronización de gastos procedentes de compras.
 - Página de registro de cambios del proyecto.
 - Selector de tareas domésticas habituales al crear una tarea, con alternativa de texto libre y hora configurable.
 - Regla de desarrollo que obliga a actualizar este documento en cada bloque de trabajo.
