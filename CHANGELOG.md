@@ -44,6 +44,7 @@ Este documento recoge los cambios relevantes de Home Manager. Se mantiene siguie
 
 ### Cambiado
 
+- Dependencias compatibles actualizadas dentro de las versiones actuales de .NET 9 y Expo: JWT Bearer, pruebas MVC, OpenAPI y React Query.
 - El README enlaza ahora al registro de cambios.
 - Las dependencias transitivas se actualizaron sin cambios incompatibles, eliminando el aviso crítico de `npm audit`.
 - El estado del proyecto identifica la Fase 4 como completada y la Fase 5 como cierre técnico, sin presentar fases ya terminadas como trabajo activo.
