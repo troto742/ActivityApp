@@ -5,7 +5,7 @@ import {
 } from "../shoppingPresets";
 
 describe("sugerencias rápidas de compra", () => {
-  test("incluyen verduras, opciones veganas y alimentación general", () => {
+  test("incluyen alimentación, hogar, jardín, papelería y perro", () => {
     expect(shoppingFoodPresets.map((group) => group.title)).toEqual(
       expect.arrayContaining([
         "Verduras y hortalizas",
@@ -14,6 +14,9 @@ describe("sugerencias rápidas de compra", () => {
         "Despensa vegana",
         "Alimentación general",
         "Limpieza del hogar",
+        "Jardín",
+        "Papelería",
+        "Comida para perro",
       ]),
     );
     expect(shoppingFoodPresets.flatMap((group) => group.items)).toEqual(
@@ -25,6 +28,9 @@ describe("sugerencias rápidas de compra", () => {
         "Pan",
         "Detergente para ropa",
         "Limpiador de baño",
+        "Tierra universal",
+        "Cuadernos",
+        "Pienso para perro",
       ]),
     );
   });
