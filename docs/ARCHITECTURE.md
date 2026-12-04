@@ -21,15 +21,15 @@ Cuando aumente el dominio, el backend se dividirá en `Domain`, `Application`, `
 
 ## Modelo relacional
 
-El vertical slice actual implementa `Users`, `Homes`, `HomeMembers`, `HomeInvitations`, `Tasks`, `TaskChecklistItems`, `Events`, `MealPlanEntries`, `Recipes`, `RecipeIngredients`, `Products`, `InventoryBatches`, `InventoryMovements`, `ShoppingLists`, `ShoppingListItems`, `HouseholdIssues`, `IssueAttachments`, `Documents`, `DocumentPermissions`, `PushDevices` y `Reminders`. Índices únicos protegen correo, token de invitación e idempotencia de lotes, movimientos y recordatorios; la clave compuesta de membresía evita duplicados; todos los recursos compartidos tienen índice por hogar.
+El vertical slice actual implementa `Users`, `Homes`, `HomeMembers`, `HomeInvitations`, `Tasks`, `TaskChecklistItems`, `Events`, `MealPlanEntries`, `Recipes`, `RecipeIngredients`, `Products`, `InventoryBatches`, `InventoryMovements`, `ShoppingLists`, `ShoppingListItems`, `BudgetEntries`, `HouseholdIssues`, `IssueAttachments`, `Documents`, `DocumentPermissions`, `PushDevices` y `Reminders`. Índices únicos protegen correo, token de invitación, la vinculación compra-gasto e idempotencia de lotes, movimientos y recordatorios; la clave compuesta de membresía evita duplicados; todos los recursos compartidos tienen índice por hogar.
 
 El modelo objetivo añade las tablas solicitadas: participantes/recordatorios/recurrencias de evento; asignaciones/checklists/recurrencias/ejecuciones/comentarios de tareas; recetas/ingredientes/preferencias; categorías/ubicaciones/lotes/movimientos/umbrales/reservas; items y registros de compra; incidencias, documentos/permisos, notificaciones y auditoría. Los movimientos usarán transacción, idempotency key única por hogar y control de concurrencia. Las entidades privadas añadirán ACL explícita; no se confiará solo en filtros del cliente.
 
-Relaciones esenciales: `User N—N Home` mediante `HomeMember`; `Home 1—N` para todo dato compartido; una receta tiene ingredientes y se referencia desde una entrada de menú; un producto tiene lotes por ubicación; una compra confirmada genera movimientos de inventario; eventos e incidencias pueden referenciar tareas sin duplicarlas.
+Relaciones esenciales: `User N—N Home` mediante `HomeMember`; `Home 1—N` para todo dato compartido; una receta tiene ingredientes y se referencia desde una entrada de menú; un producto tiene lotes por ubicación; una compra confirmada genera movimientos de inventario; cada artículo comprado con precio puede tener un único gasto presupuestario asociado; eventos e incidencias pueden referenciar tareas sin duplicarlas.
 
 ## Navegación y pantallas
 
-Barra principal: Inicio, Agenda, Tareas, Menú e Inventario. Compras, miembros, incidencias, documentos y ajustes son accesos contextuales. Flujo inicial: acceso/registro → crear o seleccionar hogar → resumen → listas de cada módulo → formulario sencillo. La entrega actual incluye acceso, creación de hogar y vistas funcionales de los cinco recursos iniciales; la navegación Expo Router completa es el siguiente incremento.
+Barra principal: Inicio, Agenda, Tareas, Menú e Inventario. Compras, presupuesto, miembros, incidencias, documentos y ajustes son accesos contextuales. El presupuesto permite navegar por meses, separar ingresos, agrupar gastos por categoría y consultar el ahorro neto. Flujo inicial: acceso/registro → crear o seleccionar hogar → resumen → listas de cada módulo → formulario sencillo.
 
 ## Contratos HTTP implementados
 
@@ -51,6 +51,9 @@ Barra principal: Inicio, Agenda, Tareas, Menú e Inventario. Compras, miembros, 
 - `POST /api/homes/{homeId}/shopping-lists/{listId}/items`
 - `PATCH /api/homes/{homeId}/shopping-lists/{listId}/items/{itemId}`
 - `POST /api/homes/{homeId}/shopping-lists/{listId}/receive`
+- `GET /api/homes/{homeId}/budget?month=AAAA-MM`
+- `POST /api/homes/{homeId}/budget/entries`
+- `DELETE /api/homes/{homeId}/budget/entries/{entryId}`
 - `POST /api/homes/{homeId}/products/{productId}/movements`
 - `GET|POST /api/homes/{homeId}/products/{productId}/batches`
 - `POST /api/homes/{homeId}/products/{productId}/batches/{batchId}/consume`
@@ -117,6 +120,6 @@ Los recordatorios pertenecen a un usuario y a una tarea o evento del mismo hogar
 
 Los productos pueden tener un código de barras único dentro de cada hogar. El backend permite buscarlo o vincularlo sin exponer productos de otros hogares. En Inventario, el escáner contextual usa `expo-camera`, permite introducir el código manualmente, crear o vincular un producto y registrar una entrada rápida de stock.
 
-SignalR mantiene sincronizadas las consultas de tareas, agenda, menú, inventario, compras, incidencias, documentos, alertas y recordatorios. La pertenencia al hogar se comprueba tanto en los endpoints HTTP como al entrar en cada grupo del hub; un usuario ajeno no puede suscribirse a sus eventos. La cola offline cubre los cambios de estado naturalmente idempotentes y las operaciones que ya disponen de claves de idempotencia en la API.
+SignalR mantiene sincronizadas las consultas de tareas, agenda, menú, inventario, compras, presupuesto, incidencias, documentos, alertas y recordatorios. La pertenencia al hogar se comprueba tanto en los endpoints HTTP como al entrar en cada grupo del hub; un usuario ajeno no puede suscribirse a sus eventos. La cola offline cubre los cambios de estado naturalmente idempotentes y las operaciones que ya disponen de claves de idempotencia en la API.
 
 No están implementados aún: edición y borrado completos de cada recurso, recurrencias, rotaciones, comentarios, reservas de ingredientes, sugerencias automáticas y autorización granular. La eliminación de cuenta y sus datos asociados sí está disponible; la API de recetas ya existe y su editor completo en la app queda para un incremento posterior.

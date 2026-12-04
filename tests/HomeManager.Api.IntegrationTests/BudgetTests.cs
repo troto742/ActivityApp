@@ -1,0 +1,111 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
+using System.Text.Json;
+
+namespace HomeManager.Api.IntegrationTests;
+
+[Collection("Api")]
+public sealed class BudgetTests(ApiFixture fixture)
+{
+    [Fact]
+    public async Task MonthlyBudget_SeparatesIncomeExpensesAndCalculatesSavings()
+    {
+        var owner = await Register("budget-summary");
+        var homeId = await CreateHome(owner.Token, "Presupuesto");
+        const string month = "2026-12";
+
+        (await CreateEntry(owner.Token, homeId, "Income", "Nómina", "Nómina principal", 3000m, "2026-12-01")).EnsureSuccessStatusCode();
+        (await CreateEntry(owner.Token, homeId, "Income", "Inversiones", "Dividendos", 150m, "2026-12-03")).EnsureSuccessStatusCode();
+        (await CreateEntry(owner.Token, homeId, "Expense", "Vivienda", "Alquiler", 950m, "2026-12-05")).EnsureSuccessStatusCode();
+        (await CreateEntry(owner.Token, homeId, "Expense", "Transporte", "Abono mensual", 50m, "2026-12-06")).EnsureSuccessStatusCode();
+
+        var response = await Send(owner.Token, HttpMethod.Get, $"/api/homes/{homeId}/budget?month={month}");
+        response.EnsureSuccessStatusCode();
+        var budget = await response.Content.ReadFromJsonAsync<JsonElement>();
+
+        Assert.Equal(3150m, budget.GetProperty("totalIncome").GetDecimal());
+        Assert.Equal(1000m, budget.GetProperty("totalExpenses").GetDecimal());
+        Assert.Equal(2150m, budget.GetProperty("savings").GetDecimal());
+        Assert.Equal(4, budget.GetProperty("entries").GetArrayLength());
+        Assert.Equal(2, budget.GetProperty("expenseCategories").GetArrayLength());
+    }
+
+    [Fact]
+    public async Task PurchasedShoppingItem_CreatesAndRemovesLinkedExpense()
+    {
+        var owner = await Register("budget-shopping");
+        var homeId = await CreateHome(owner.Token, "Compra vinculada");
+        var listResponse = await SendJson(owner.Token, HttpMethod.Post, $"/api/homes/{homeId}/shopping-lists", new { name = "Compra semanal" });
+        var listId = (await listResponse.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        var itemResponse = await SendJson(owner.Token, HttpMethod.Post, $"/api/homes/{homeId}/shopping-lists/{listId}/items", new { name = "Fruta", quantity = 1, unit = "kg" });
+        var itemId = (await itemResponse.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+
+        var purchased = await SendJson(owner.Token, HttpMethod.Patch, $"/api/homes/{homeId}/shopping-lists/{listId}/items/{itemId}", new { isPurchased = true, actualPrice = 24.75m, budgetCategory = "Alimentación y supermercado" });
+        purchased.EnsureSuccessStatusCode();
+        var month = DateTime.UtcNow.ToString("yyyy-MM");
+        var budgetResponse = await Send(owner.Token, HttpMethod.Get, $"/api/homes/{homeId}/budget?month={month}");
+        var budget = await budgetResponse.Content.ReadFromJsonAsync<JsonElement>();
+        var linkedEntry = Assert.Single(budget.GetProperty("entries").EnumerateArray());
+        Assert.Equal(24.75m, linkedEntry.GetProperty("amount").GetDecimal());
+        Assert.Equal(itemId, linkedEntry.GetProperty("shoppingListItemId").GetGuid());
+
+        var unpurchased = await SendJson(owner.Token, HttpMethod.Patch, $"/api/homes/{homeId}/shopping-lists/{listId}/items/{itemId}", new { isPurchased = false, actualPrice = (decimal?)null });
+        unpurchased.EnsureSuccessStatusCode();
+        var refreshed = await Send(owner.Token, HttpMethod.Get, $"/api/homes/{homeId}/budget?month={month}");
+        Assert.Empty((await refreshed.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("entries").EnumerateArray());
+    }
+
+    [Fact]
+    public async Task Budget_RejectsMembersFromAnotherHome()
+    {
+        var owner = await Register("budget-owner");
+        var outsider = await Register("budget-outsider");
+        var homeId = await CreateHome(owner.Token, "Presupuesto privado");
+        await CreateHome(outsider.Token, "Otro hogar");
+
+        var response = await Send(outsider.Token, HttpMethod.Get, $"/api/homes/{homeId}/budget?month=2026-12");
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+    }
+
+    private Task<HttpResponseMessage> CreateEntry(string token, Guid homeId, string type, string category, string description, decimal amount, string occurredOn) =>
+        SendJson(token, HttpMethod.Post, $"/api/homes/{homeId}/budget/entries", new { type, category, description, amount, occurredOn });
+
+    private async Task<Account> Register(string name)
+    {
+        var email = $"{name}-{Guid.NewGuid():N}@example.test";
+        const string password = "Integration-test-123!";
+        (await fixture.Client.PostAsJsonAsync("/api/auth/register", new { name, email, password })).EnsureSuccessStatusCode();
+        var response = await fixture.Client.PostAsJsonAsync("/api/auth/login", new { email, password });
+        response.EnsureSuccessStatusCode();
+        var json = await response.Content.ReadFromJsonAsync<JsonElement>();
+        return new Account(json.GetProperty("accessToken").GetString()!);
+    }
+
+    private async Task<Guid> CreateHome(string token, string name)
+    {
+        var response = await SendJson(token, HttpMethod.Post, "/api/homes", new { name, timeZone = "Europe/Madrid" });
+        response.EnsureSuccessStatusCode();
+        return (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+    }
+
+    private Task<HttpResponseMessage> SendJson(string token, HttpMethod method, string path, object body) =>
+        Send(token, method, path, JsonContent.Create(body));
+
+    private async Task<HttpResponseMessage> Send(string token, HttpMethod method, string path)
+    {
+        using var request = new HttpRequestMessage(method, path);
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        return await fixture.Client.SendAsync(request);
+    }
+
+    private async Task<HttpResponseMessage> Send(string token, HttpMethod method, string path, HttpContent content)
+    {
+        using var request = new HttpRequestMessage(method, path) { Content = content };
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        return await fixture.Client.SendAsync(request);
+    }
+
+    private sealed record Account(string Token);
+}

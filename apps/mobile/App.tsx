@@ -165,6 +165,8 @@ function useOfflineQueue(queryClient: QueryClient) {
         queryClient.invalidateQueries({ queryKey: ["agenda-tasks"] });
       if (resource === "products")
         queryClient.invalidateQueries({ queryKey: ["alerts"] });
+      if (resource === "shopping-lists")
+        queryClient.invalidateQueries({ queryKey: ["budget"] });
     };
     const unsubscribeQueue = offlineQueue.subscribe(subscriber);
     const unsubscribe = NetInfo.addEventListener((state) => {
@@ -290,6 +292,8 @@ function useHomeRealtime(homeId: string | undefined, queryClient: QueryClient) {
       }
       if (resource === "products")
         queryClient.invalidateQueries({ queryKey: ["alerts", homeId] });
+      if (resource === "shopping-lists")
+        queryClient.invalidateQueries({ queryKey: ["budget", homeId] });
     };
 
     connection.on("HomeChanged", refreshResource);
@@ -1831,6 +1835,7 @@ type ShoppingItem = {
   unit: string;
   isPurchased: boolean;
   isReceived: boolean;
+  actualPrice?: number | null;
 };
 type ShoppingListItem = { id: string; name: string; items: ShoppingItem[] };
 function ShoppingBoard({
@@ -1845,6 +1850,11 @@ function ShoppingBoard({
   const qc = useQueryClient();
   const [activeList, setActiveList] = useState<string>();
   const [itemName, setItemName] = useState("");
+  const [purchaseTarget, setPurchaseTarget] = useState<{
+    listId: string;
+    item: ShoppingItem;
+  }>();
+  const [purchasePrice, setPurchasePrice] = useState("");
   const refresh = () =>
     qc.invalidateQueries({ queryKey: ["shopping-lists", homeId] });
   const addItem = useMutation({
@@ -1860,16 +1870,35 @@ function ShoppingBoard({
     },
   });
   const toggle = useMutation({
-    mutationFn: ({ listId, item }: { listId: string; item: ShoppingItem }) =>
+    mutationFn: ({
+      listId,
+      item,
+      isPurchased,
+      actualPrice,
+    }: {
+      listId: string;
+      item: ShoppingItem;
+      isPurchased: boolean;
+      actualPrice?: number | null;
+    }) =>
       queueableRequest(
         homeId,
         `/api/homes/${homeId}/shopping-lists/${listId}/items/${item.id}`,
         {
           method: "PATCH",
-          body: JSON.stringify({ isPurchased: !item.isPurchased }),
+          body: JSON.stringify({
+            isPurchased,
+            actualPrice,
+            budgetCategory: "Alimentación y supermercado",
+          }),
         },
       ),
-    onSuccess: refresh,
+    onSuccess: () => {
+      setPurchaseTarget(undefined);
+      setPurchasePrice("");
+      refresh();
+      qc.invalidateQueries({ queryKey: ["budget", homeId] });
+    },
   });
   const receive = useMutation({
     mutationFn: (listId: string) =>
@@ -1919,7 +1948,19 @@ function ShoppingBoard({
               <Pressable
                 key={item.id}
                 style={styles.shoppingRow}
-                onPress={() => toggle.mutate({ listId: list.id, item })}
+                onPress={() => {
+                  if (item.isPurchased)
+                    toggle.mutate({
+                      listId: list.id,
+                      item,
+                      isPurchased: false,
+                      actualPrice: null,
+                    });
+                  else {
+                    setPurchaseTarget({ listId: list.id, item });
+                    setPurchasePrice("");
+                  }
+                }}
               >
                 <View
                   style={[
@@ -1939,9 +1980,16 @@ function ShoppingBoard({
                 >
                   {item.name}
                 </Text>
-                <Text style={styles.muted}>
-                  {item.quantity} {item.unit}
-                </Text>
+                <View style={styles.shoppingAmount}>
+                  <Text style={styles.muted}>
+                    {item.quantity} {item.unit}
+                  </Text>
+                  {item.actualPrice != null && (
+                    <Text style={styles.shoppingPrice}>
+                      {item.actualPrice.toFixed(2)} €
+                    </Text>
+                  )}
+                </View>
               </Pressable>
             ))}
             {!!list.items?.some((x) => x.isPurchased && !x.isReceived) && (
@@ -2002,6 +2050,519 @@ function ShoppingBoard({
                 <Text style={styles.buttonText}>Añadir</Text>
               </Pressable>
             </View>
+          </View>
+        </View>
+      </Modal>
+      <Modal
+        visible={!!purchaseTarget}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setPurchaseTarget(undefined)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalCard}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>Registrar compra</Text>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Cerrar registro de compra"
+                style={styles.closeButton}
+                onPress={() => setPurchaseTarget(undefined)}
+              >
+                <Text style={styles.closeButtonText}>×</Text>
+              </Pressable>
+            </View>
+            <Text style={styles.muted}>
+              {purchaseTarget?.item.name}. Este importe aparecerá
+              automáticamente en Presupuesto.
+            </Text>
+            <Text style={styles.fieldLabel}>Precio total pagado</Text>
+            <TextInput
+              autoFocus
+              style={styles.input}
+              accessibilityLabel="Precio total pagado"
+              placeholder="Ej. 12,50"
+              keyboardType="decimal-pad"
+              value={purchasePrice}
+              onChangeText={setPurchasePrice}
+            />
+            <View style={styles.modalActions}>
+              <AccessibleButton
+                label="Cancelar"
+                style={styles.secondaryButton}
+                textStyle={styles.secondaryButtonText}
+                onPress={() => setPurchaseTarget(undefined)}
+              />
+              <AccessibleButton
+                label="Marcar como comprado"
+                busy={toggle.isPending}
+                disabled={
+                  !purchaseTarget ||
+                  !(Number(purchasePrice.replace(",", ".")) > 0)
+                }
+                style={styles.button}
+                textStyle={styles.buttonText}
+                onPress={() =>
+                  purchaseTarget &&
+                  toggle.mutate({
+                    ...purchaseTarget,
+                    isPurchased: true,
+                    actualPrice: Number(purchasePrice.replace(",", ".")),
+                  })
+                }
+              />
+            </View>
+          </View>
+        </View>
+      </Modal>
+    </>
+  );
+}
+
+type BudgetEntryItem = {
+  id: string;
+  type: "Income" | "Expense";
+  category: string;
+  description: string;
+  amount: number;
+  occurredOn: string;
+  notes?: string | null;
+  shoppingListItemId?: string | null;
+};
+type BudgetCategoryTotal = {
+  category: string;
+  total: number;
+  entries: number;
+};
+type MonthlyBudget = {
+  month: string;
+  currency: "EUR";
+  totalIncome: number;
+  totalExpenses: number;
+  savings: number;
+  expenseCategories: BudgetCategoryTotal[];
+  entries: BudgetEntryItem[];
+};
+const incomeCategories = [
+  "Nómina",
+  "Trabajo autónomo",
+  "Pensión",
+  "Prestaciones y ayudas",
+  "Alquileres",
+  "Inversiones",
+  "Reembolsos",
+  "Regalos",
+  "Otros ingresos",
+];
+const expenseCategories = [
+  "Vivienda",
+  "Alimentación y supermercado",
+  "Restaurantes y comida fuera",
+  "Suministros",
+  "Telecomunicaciones",
+  "Transporte",
+  "Salud",
+  "Educación",
+  "Hijos",
+  "Mascotas",
+  "Seguros",
+  "Deudas y préstamos",
+  "Impuestos y tasas",
+  "Ropa y cuidado personal",
+  "Hogar y mantenimiento",
+  "Ocio y cultura",
+  "Viajes",
+  "Suscripciones",
+  "Regalos y donaciones",
+  "Otros gastos",
+];
+const customBudgetCategory = "Otra categoría";
+const formatMoney = (amount: number) =>
+  new Intl.NumberFormat("es-ES", {
+    style: "currency",
+    currency: "EUR",
+  }).format(amount);
+const shiftBudgetMonth = (month: string, delta: number) => {
+  const date = new Date(`${month}-01T12:00:00`);
+  date.setMonth(date.getMonth() + delta);
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}`;
+};
+
+function BudgetPanel({
+  homeId,
+  onClose,
+}: {
+  homeId: string;
+  onClose: () => void;
+}) {
+  const qc = useQueryClient();
+  const currentDate = toDateKey(new Date());
+  const [month, setMonth] = useState(currentDate.slice(0, 7));
+  const [entryType, setEntryType] = useState<"Income" | "Expense">("Expense");
+  const [entryOpen, setEntryOpen] = useState(false);
+  const [description, setDescription] = useState("");
+  const [amount, setAmount] = useState("");
+  const [occurredOn, setOccurredOn] = useState(currentDate);
+  const [category, setCategory] = useState(expenseCategories[0]);
+  const [customCategory, setCustomCategory] = useState("");
+  const [notes, setNotes] = useState("");
+  const budget = useQuery<MonthlyBudget>({
+    queryKey: ["budget", homeId, month],
+    queryFn: () =>
+      request(
+        `/api/homes/${homeId}/budget?month=${encodeURIComponent(month)}`,
+      ),
+  });
+  const refresh = () =>
+    qc.invalidateQueries({ queryKey: ["budget", homeId] });
+  const createEntry = useMutation({
+    mutationFn: () => {
+      const finalCategory =
+        category === customBudgetCategory ? customCategory.trim() : category;
+      return request(`/api/homes/${homeId}/budget/entries`, {
+        method: "POST",
+        body: JSON.stringify({
+          type: entryType,
+          category: finalCategory,
+          description: description.trim(),
+          amount: Number(amount.replace(",", ".")),
+          occurredOn,
+          notes: notes.trim() || null,
+        }),
+      });
+    },
+    onSuccess: () => {
+      setEntryOpen(false);
+      refresh();
+    },
+    onError: (error) =>
+      Alert.alert("No se pudo guardar el movimiento", messageFrom(error)),
+  });
+  const removeEntry = useMutation({
+    mutationFn: (entryId: string) =>
+      request(`/api/homes/${homeId}/budget/entries/${entryId}`, {
+        method: "DELETE",
+      }),
+    onSuccess: refresh,
+    onError: (error) =>
+      Alert.alert("No se pudo eliminar el movimiento", messageFrom(error)),
+  });
+  const openEntry = (type: "Income" | "Expense") => {
+    const categories = type === "Income" ? incomeCategories : expenseCategories;
+    setEntryType(type);
+    setDescription("");
+    setAmount("");
+    setOccurredOn(
+      month === currentDate.slice(0, 7) ? currentDate : `${month}-01`,
+    );
+    setCategory(categories[0]);
+    setCustomCategory("");
+    setNotes("");
+    setEntryOpen(true);
+  };
+  const incomes =
+    budget.data?.entries.filter((entry) => entry.type === "Income") ?? [];
+  const expenses =
+    budget.data?.entries.filter((entry) => entry.type === "Expense") ?? [];
+  const expensesByCategory = expenses.reduce<Record<string, BudgetEntryItem[]>>(
+    (groups, entry) => {
+      (groups[entry.category] ??= []).push(entry);
+      return groups;
+    },
+    {},
+  );
+  const availableCategories =
+    entryType === "Income" ? incomeCategories : expenseCategories;
+  const finalCategory =
+    category === customBudgetCategory ? customCategory.trim() : category;
+  const numericAmount = Number(amount.replace(",", "."));
+  const validEntry =
+    description.trim().length > 0 &&
+    finalCategory.length > 0 &&
+    numericAmount > 0 &&
+    /^\d{4}-\d{2}-\d{2}$/.test(occurredOn);
+
+  const renderEntry = (entry: BudgetEntryItem) => (
+    <View key={entry.id} style={styles.budgetEntryRow}>
+      <View style={{ flex: 1 }}>
+        <Text style={styles.budgetEntryTitle}>{entry.description}</Text>
+        <Text style={styles.muted}>
+          {entry.occurredOn}
+          {entry.shoppingListItemId ? " · Vinculado a Compras" : ""}
+        </Text>
+        {!!entry.notes && <Text style={styles.budgetNotes}>{entry.notes}</Text>}
+      </View>
+      <Text
+        style={[
+          styles.budgetEntryAmount,
+          entry.type === "Income"
+            ? styles.budgetPositive
+            : styles.budgetNegative,
+        ]}
+      >
+        {entry.type === "Income" ? "+" : "−"}
+        {formatMoney(entry.amount)}
+      </Text>
+      {!entry.shoppingListItemId && (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`Eliminar ${entry.description}`}
+          style={styles.budgetDelete}
+          onPress={() =>
+            Alert.alert(
+              "Eliminar movimiento",
+              `Se eliminará “${entry.description}”.`,
+              [
+                { text: "Cancelar", style: "cancel" },
+                {
+                  text: "Eliminar",
+                  style: "destructive",
+                  onPress: () => removeEntry.mutate(entry.id),
+                },
+              ],
+            )
+          }
+        >
+          <Text style={styles.budgetDeleteText}>×</Text>
+        </Pressable>
+      )}
+    </View>
+  );
+
+  return (
+    <>
+      <View style={styles.secondaryHeader}>
+        <AccessibleButton
+          label="Volver"
+          style={styles.backButton}
+          textStyle={styles.backButtonText}
+          onPress={onClose}
+        />
+        <View>
+          <Text style={styles.eyebrow}>ECONOMÍA DEL HOGAR</Text>
+          <Text style={styles.sectionTitle} accessibilityRole="header">
+            Presupuesto
+          </Text>
+        </View>
+      </View>
+      <ScrollView contentContainerStyle={styles.budgetContent}>
+        <View style={styles.budgetMonthNavigation}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Mes anterior"
+            style={styles.budgetMonthButton}
+            onPress={() => setMonth(shiftBudgetMonth(month, -1))}
+          >
+            <Text style={styles.budgetMonthButtonText}>‹</Text>
+          </Pressable>
+          <Text style={styles.budgetMonthTitle}>
+            {new Date(`${month}-01T12:00:00`).toLocaleDateString("es-ES", {
+              month: "long",
+              year: "numeric",
+            })}
+          </Text>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Mes siguiente"
+            style={styles.budgetMonthButton}
+            onPress={() => setMonth(shiftBudgetMonth(month, 1))}
+          >
+            <Text style={styles.budgetMonthButtonText}>›</Text>
+          </Pressable>
+        </View>
+        {budget.isLoading ? (
+          <ActivityIndicator />
+        ) : (
+          <>
+            <View style={styles.budgetSummaryGrid}>
+              <View style={[styles.budgetSummaryCard, styles.budgetIncomeCard]}>
+                <Text style={styles.budgetSummaryLabel}>Ingresos</Text>
+                <Text style={styles.budgetSummaryValue}>
+                  {formatMoney(budget.data?.totalIncome ?? 0)}
+                </Text>
+              </View>
+              <View style={[styles.budgetSummaryCard, styles.budgetExpenseCard]}>
+                <Text style={styles.budgetSummaryLabel}>Gastos</Text>
+                <Text style={styles.budgetSummaryValue}>
+                  {formatMoney(budget.data?.totalExpenses ?? 0)}
+                </Text>
+              </View>
+              <View style={[styles.budgetSummaryCard, styles.budgetSavingsCard]}>
+                <Text style={styles.budgetSummaryLabel}>Ahorro del mes</Text>
+                <Text
+                  style={[
+                    styles.budgetSavingsValue,
+                    (budget.data?.savings ?? 0) < 0 && styles.budgetNegative,
+                  ]}
+                >
+                  {formatMoney(budget.data?.savings ?? 0)}
+                </Text>
+              </View>
+            </View>
+            <View style={styles.budgetActions}>
+              <AccessibleButton
+                label="＋ Añadir ingreso"
+                style={styles.budgetIncomeButton}
+                textStyle={styles.budgetActionText}
+                onPress={() => openEntry("Income")}
+              />
+              <AccessibleButton
+                label="＋ Añadir gasto"
+                style={styles.budgetExpenseButton}
+                textStyle={styles.budgetActionText}
+                onPress={() => openEntry("Expense")}
+              />
+            </View>
+            {!!budget.data?.expenseCategories.length && (
+              <View style={styles.card}>
+                <Text style={styles.cardTitle}>Gastos por categoría</Text>
+                {budget.data.expenseCategories.map((item) => (
+                  <View key={item.category} style={styles.budgetCategoryRow}>
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.budgetEntryTitle}>{item.category}</Text>
+                      <Text style={styles.muted}>
+                        {item.entries} {item.entries === 1 ? "movimiento" : "movimientos"}
+                      </Text>
+                    </View>
+                    <Text style={styles.budgetCategoryTotal}>
+                      {formatMoney(item.total)}
+                    </Text>
+                  </View>
+                ))}
+              </View>
+            )}
+            <View style={styles.card}>
+              <Text style={styles.cardTitle}>Ingresos detallados</Text>
+              {incomes.length ? (
+                incomes.map(renderEntry)
+              ) : (
+                <Text style={styles.muted}>Todavía no hay ingresos este mes.</Text>
+              )}
+            </View>
+            <View style={styles.card}>
+              <Text style={styles.cardTitle}>Gastos detallados</Text>
+              {Object.keys(expensesByCategory).length ? (
+                Object.entries(expensesByCategory).map(([group, entries]) => (
+                  <View key={group} style={styles.budgetGroup}>
+                    <Text style={styles.budgetGroupTitle}>{group}</Text>
+                    {entries.map(renderEntry)}
+                  </View>
+                ))
+              ) : (
+                <Text style={styles.muted}>Todavía no hay gastos este mes.</Text>
+              )}
+            </View>
+          </>
+        )}
+      </ScrollView>
+      <Modal
+        visible={entryOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setEntryOpen(false)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={[styles.modalCard, styles.budgetModalCard]}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>
+                {entryType === "Income" ? "Añadir ingreso" : "Añadir gasto"}
+              </Text>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Cerrar movimiento"
+                style={styles.closeButton}
+                onPress={() => setEntryOpen(false)}
+              >
+                <Text style={styles.closeButtonText}>×</Text>
+              </Pressable>
+            </View>
+            <ScrollView contentContainerStyle={{ gap: 8 }}>
+              <Text style={styles.fieldLabel}>Concepto</Text>
+              <TextInput
+                style={styles.input}
+                accessibilityLabel="Concepto del movimiento"
+                placeholder={
+                  entryType === "Income" ? "Ej. Nómina de diciembre" : "Ej. Alquiler"
+                }
+                value={description}
+                onChangeText={setDescription}
+              />
+              <Text style={styles.fieldLabel}>Importe</Text>
+              <TextInput
+                style={styles.input}
+                accessibilityLabel="Importe del movimiento"
+                placeholder="0,00"
+                keyboardType="decimal-pad"
+                value={amount}
+                onChangeText={setAmount}
+              />
+              <Text style={styles.fieldLabel}>Fecha</Text>
+              <TextInput
+                style={styles.input}
+                accessibilityLabel="Fecha del movimiento"
+                placeholder="AAAA-MM-DD"
+                value={occurredOn}
+                onChangeText={setOccurredOn}
+              />
+              <Text style={styles.fieldLabel}>Categoría</Text>
+              <View style={styles.budgetCategoryChips}>
+                {[...availableCategories, customBudgetCategory].map((item) => (
+                  <Pressable
+                    key={item}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: category === item }}
+                    style={[
+                      styles.budgetCategoryChip,
+                      category === item && styles.budgetCategoryChipActive,
+                    ]}
+                    onPress={() => setCategory(item)}
+                  >
+                    <Text
+                      style={[
+                        styles.budgetCategoryChipText,
+                        category === item && styles.budgetCategoryChipTextActive,
+                      ]}
+                    >
+                      {item}
+                    </Text>
+                  </Pressable>
+                ))}
+              </View>
+              {category === customBudgetCategory && (
+                <TextInput
+                  style={styles.input}
+                  accessibilityLabel="Categoría personalizada"
+                  placeholder="Escribe la categoría"
+                  value={customCategory}
+                  onChangeText={setCustomCategory}
+                />
+              )}
+              <Text style={styles.fieldLabel}>Notas opcionales</Text>
+              <TextInput
+                style={[styles.input, styles.multilineInput]}
+                accessibilityLabel="Notas del movimiento"
+                placeholder="Detalles adicionales"
+                multiline
+                value={notes}
+                onChangeText={setNotes}
+              />
+              <View style={styles.modalActions}>
+                <AccessibleButton
+                  label="Cancelar"
+                  style={styles.secondaryButton}
+                  textStyle={styles.secondaryButtonText}
+                  onPress={() => setEntryOpen(false)}
+                />
+                <AccessibleButton
+                  label="Guardar movimiento"
+                  busy={createEntry.isPending}
+                  disabled={!validEntry}
+                  style={styles.button}
+                  textStyle={styles.buttonText}
+                  onPress={() => createEntry.mutate()}
+                />
+              </View>
+            </ScrollView>
           </View>
         </View>
       </Modal>
@@ -3759,6 +4320,7 @@ function HomeApp({ onLogout }: { onLogout: () => void }) {
   const [showDocuments, setShowDocuments] = useState(false);
   const [showAlerts, setShowAlerts] = useState(false);
   const [showReminders, setShowReminders] = useState(false);
+  const [showBudget, setShowBudget] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [showMembers, setShowMembers] = useState(false);
   const [homeCreateOpen, setHomeCreateOpen] = useState(false);
@@ -3822,6 +4384,7 @@ function HomeApp({ onLogout }: { onLogout: () => void }) {
     setShowDocuments(false);
     setShowAlerts(false);
     setShowReminders(false);
+    setShowBudget(false);
     setShowMembers(false);
     setAssignee(undefined);
   };
@@ -4022,6 +4585,12 @@ function HomeApp({ onLogout }: { onLogout: () => void }) {
         />
       </SafeAreaView>
     );
+  if (showBudget)
+    return (
+      <SafeAreaView style={[styles.page, wideLayout && styles.pageWide]}>
+        <BudgetPanel homeId={home.id} onClose={() => setShowBudget(false)} />
+      </SafeAreaView>
+    );
   const alertCount =
     (alertSummary.data?.lowStock.length ?? 0) +
     (alertSummary.data?.expiring.length ?? 0);
@@ -4119,6 +4688,14 @@ function HomeApp({ onLogout }: { onLogout: () => void }) {
       />
       <Text style={styles.navigationLabel}>ACCESOS RÁPIDOS</Text>
       <View style={styles.secondaryAccess}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Abrir presupuesto"
+          style={styles.secondaryAccessButton}
+          onPress={() => setShowBudget(true)}
+        >
+          <Text style={styles.secondaryAccessText}>Presupuesto</Text>
+        </Pressable>
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="Abrir incidencias"
@@ -4844,6 +5421,8 @@ const styles = StyleSheet.create({
     borderBottomColor: "#EFEEE8",
   },
   shoppingName: { flex: 1, color: "#34483E", fontSize: 15 },
+  shoppingAmount: { alignItems: "flex-end", gap: 2 },
+  shoppingPrice: { color: "#755B78", fontWeight: "800" },
   receiveButton: {
     marginTop: 14,
     padding: 12,
@@ -4852,6 +5431,133 @@ const styles = StyleSheet.create({
     alignItems: "center",
   },
   receiveButtonText: { color: "#FFF", fontWeight: "800" },
+  budgetContent: { gap: 14, paddingBottom: 48 },
+  budgetMonthNavigation: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    backgroundColor: "#FFFDFE",
+    borderRadius: 18,
+    padding: 8,
+    borderWidth: 1,
+    borderColor: "#EADFEB",
+  },
+  budgetMonthButton: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: "#F0E4F3",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  budgetMonthButtonText: { fontSize: 30, color: "#755B78", lineHeight: 32 },
+  budgetMonthTitle: {
+    color: "#3E3441",
+    fontSize: 18,
+    fontWeight: "800",
+    textTransform: "capitalize",
+  },
+  budgetSummaryGrid: { flexDirection: "row", flexWrap: "wrap", gap: 10 },
+  budgetSummaryCard: {
+    flexGrow: 1,
+    minWidth: 140,
+    borderRadius: 18,
+    padding: 16,
+    borderWidth: 1,
+    borderColor: "#EADFEB",
+  },
+  budgetIncomeCard: { backgroundColor: "#E9F4EE" },
+  budgetExpenseCard: { backgroundColor: "#F9E8ED" },
+  budgetSavingsCard: { backgroundColor: "#EFE7F7", width: "100%" },
+  budgetSummaryLabel: { color: "#766779", fontWeight: "700", fontSize: 13 },
+  budgetSummaryValue: {
+    color: "#3E3441",
+    fontWeight: "900",
+    fontSize: 21,
+    marginTop: 6,
+  },
+  budgetSavingsValue: {
+    color: "#486D59",
+    fontWeight: "900",
+    fontSize: 28,
+    marginTop: 6,
+  },
+  budgetActions: { flexDirection: "row", flexWrap: "wrap", gap: 10 },
+  budgetIncomeButton: {
+    flex: 1,
+    minWidth: 150,
+    minHeight: 48,
+    justifyContent: "center",
+    alignItems: "center",
+    borderRadius: 15,
+    backgroundColor: "#CFE8DB",
+  },
+  budgetExpenseButton: {
+    flex: 1,
+    minWidth: 150,
+    minHeight: 48,
+    justifyContent: "center",
+    alignItems: "center",
+    borderRadius: 15,
+    backgroundColor: "#F2D8E1",
+  },
+  budgetActionText: { color: "#4E4051", fontWeight: "800" },
+  budgetCategoryRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    paddingVertical: 11,
+    borderBottomWidth: 1,
+    borderBottomColor: "#EFE7EF",
+  },
+  budgetCategoryTotal: { color: "#755B78", fontWeight: "900", fontSize: 16 },
+  budgetGroup: { marginTop: 14 },
+  budgetGroupTitle: {
+    color: "#8B648E",
+    fontWeight: "900",
+    fontSize: 13,
+    textTransform: "uppercase",
+    marginBottom: 3,
+  },
+  budgetEntryRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    paddingVertical: 11,
+    borderBottomWidth: 1,
+    borderBottomColor: "#EFE7EF",
+  },
+  budgetEntryTitle: { color: "#3E3441", fontWeight: "800" },
+  budgetEntryAmount: { fontWeight: "900", fontSize: 15 },
+  budgetPositive: { color: "#347054" },
+  budgetNegative: { color: "#A34F69" },
+  budgetNotes: { color: "#766779", fontSize: 12, marginTop: 3 },
+  budgetDelete: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: "#F8E8ED",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  budgetDeleteText: { color: "#A34F69", fontSize: 24, lineHeight: 26 },
+  budgetModalCard: { maxHeight: "92%" },
+  budgetCategoryChips: { flexDirection: "row", flexWrap: "wrap", gap: 7 },
+  budgetCategoryChip: {
+    minHeight: 44,
+    justifyContent: "center",
+    paddingHorizontal: 12,
+    borderRadius: 16,
+    backgroundColor: "#EEE8EF",
+    borderWidth: 1,
+    borderColor: "transparent",
+  },
+  budgetCategoryChipActive: {
+    backgroundColor: "#DDC8E6",
+    borderColor: "#A982B1",
+  },
+  budgetCategoryChipText: { color: "#665668", fontWeight: "700" },
+  budgetCategoryChipTextActive: { color: "#4F3655" },
+  multilineInput: { minHeight: 82, textAlignVertical: "top" },
   headerActions: {
     flexDirection: "row",
     alignItems: "center",

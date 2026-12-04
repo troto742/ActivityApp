@@ -22,6 +22,57 @@ namespace HomeManager.Api.Migrations
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
 
+            modelBuilder.Entity("HomeManager.Api.BudgetEntry", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<decimal>("Amount")
+                        .HasColumnType("numeric");
+
+                    b.Property<string>("Category")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("CreatedById")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Description")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<Guid>("HomeId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Notes")
+                        .HasColumnType("text");
+
+                    b.Property<DateOnly>("OccurredOn")
+                        .HasColumnType("date");
+
+                    b.Property<Guid?>("ShoppingListItemId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Type")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("HomeId");
+
+                    b.HasIndex("ShoppingListItemId")
+                        .IsUnique();
+
+                    b.HasIndex("HomeId", "OccurredOn");
+
+                    b.ToTable("BudgetEntries");
+                });
+
             modelBuilder.Entity("HomeManager.Api.CalendarEvent", b =>
                 {
                     b.Property<Guid>("Id")
@@ -855,6 +906,16 @@ namespace HomeManager.Api.Migrations
                         .IsUnique();
 
                     b.ToTable("Users");
+                });
+
+            modelBuilder.Entity("HomeManager.Api.BudgetEntry", b =>
+                {
+                    b.HasOne("HomeManager.Api.ShoppingListItem", "ShoppingListItem")
+                        .WithOne()
+                        .HasForeignKey("HomeManager.Api.BudgetEntry", "ShoppingListItemId")
+                        .OnDelete(DeleteBehavior.Cascade);
+
+                    b.Navigation("ShoppingListItem");
                 });
 
             modelBuilder.Entity("HomeManager.Api.DocumentPermission", b =>
