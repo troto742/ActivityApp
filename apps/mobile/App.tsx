@@ -43,6 +43,7 @@ import {
 } from "react-native";
 import { AccessibleButton } from "./AccessibleButton";
 import { createAuthSessionManager } from "./authSession";
+import { confirmDestructiveAction } from "./confirmation";
 import { HomeSwitcher } from "./HomeSwitcher";
 import { TaskCreationFields } from "./TaskCreationFields";
 import {
@@ -2022,17 +2023,11 @@ function ShoppingBoard({
                   style={styles.shoppingListDeleteButton}
                   disabled={removeList.isPending}
                   onPress={() =>
-                    Alert.alert(
+                    confirmDestructiveAction(
                       "Eliminar lista",
                       `¿Quieres eliminar “${list.name}” completa?`,
-                      [
-                        { text: "Cancelar", style: "cancel" },
-                        {
-                          text: "Eliminar",
-                          style: "destructive",
-                          onPress: () => removeList.mutate(list.id),
-                        },
-                      ],
+                      "Eliminar",
+                      () => removeList.mutate(list.id),
                     )
                   }
                 >
@@ -2107,21 +2102,15 @@ function ShoppingBoard({
                     style={styles.shoppingDeleteButton}
                     disabled={removeItem.isPending}
                     onPress={() =>
-                      Alert.alert(
+                      confirmDestructiveAction(
                         "Borrar producto",
                         `¿Quieres quitar “${item.name}” de esta lista?`,
-                        [
-                          { text: "Cancelar", style: "cancel" },
-                          {
-                            text: "Borrar",
-                            style: "destructive",
-                            onPress: () =>
-                              removeItem.mutate({
-                                listId: list.id,
-                                itemId: item.id,
-                              }),
-                          },
-                        ],
+                        "Borrar",
+                        () =>
+                          removeItem.mutate({
+                            listId: list.id,
+                            itemId: item.id,
+                          }),
                       )
                     }
                   >

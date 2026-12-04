@@ -4,6 +4,10 @@ Este documento recoge los cambios relevantes de Home Manager. Se mantiene siguie
 
 ## Cambios sin publicar
 
+### Corregido
+
+- La confirmación para borrar productos y listas de compra ahora ejecuta la acción correctamente en web y mantiene el diálogo nativo en Android e iOS.
+
 ### Añadido
 
 - Selector rápido de Compras con verduras, frutas, opciones veganas, carne y pescado, alimentación general y un catálogo completo de limpieza; permite indicar cantidad y unidad, añadir varios seguidos y evita duplicados visibles.
