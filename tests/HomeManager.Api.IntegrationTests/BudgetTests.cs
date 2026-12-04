@@ -57,6 +57,27 @@ public sealed class BudgetTests(ApiFixture fixture)
     }
 
     [Fact]
+    public async Task ReceivedPurchase_IsAddedToInventoryOnlyOnce()
+    {
+        var owner = await Register("shopping-inventory");
+        var homeId = await CreateHome(owner.Token, "Compra e inventario");
+        var listResponse = await SendJson(owner.Token, HttpMethod.Post, $"/api/homes/{homeId}/shopping-lists", new { name = "Compra del hogar" });
+        var listId = (await listResponse.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        var itemResponse = await SendJson(owner.Token, HttpMethod.Post, $"/api/homes/{homeId}/shopping-lists/{listId}/items", new { name = "Papel de cocina", quantity = 3, unit = "rollos" });
+        var itemId = (await itemResponse.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        var update = new { isPurchased = true, actualPrice = 6.50m, budgetCategory = "Hogar y mantenimiento", confirmReceipt = true };
+
+        (await SendJson(owner.Token, HttpMethod.Patch, $"/api/homes/{homeId}/shopping-lists/{listId}/items/{itemId}", update)).EnsureSuccessStatusCode();
+        (await SendJson(owner.Token, HttpMethod.Patch, $"/api/homes/{homeId}/shopping-lists/{listId}/items/{itemId}", update)).EnsureSuccessStatusCode();
+
+        var productsResponse = await Send(owner.Token, HttpMethod.Get, $"/api/homes/{homeId}/products");
+        productsResponse.EnsureSuccessStatusCode();
+        var product = Assert.Single((await productsResponse.Content.ReadFromJsonAsync<JsonElement>()).EnumerateArray());
+        Assert.Equal("Papel de cocina", product.GetProperty("name").GetString());
+        Assert.Equal(3m, product.GetProperty("quantity").GetDecimal());
+    }
+
+    [Fact]
     public async Task Budget_RejectsMembersFromAnotherHome()
     {
         var owner = await Register("budget-owner");
@@ -67,6 +88,24 @@ public sealed class BudgetTests(ApiFixture fixture)
         var response = await Send(outsider.Token, HttpMethod.Get, $"/api/homes/{homeId}/budget?month=2026-12");
 
         Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task ShoppingList_AcceptsMultipleProducts()
+    {
+        var owner = await Register("shopping-multiple");
+        var homeId = await CreateHome(owner.Token, "Lista completa");
+        var listResponse = await SendJson(owner.Token, HttpMethod.Post, $"/api/homes/{homeId}/shopping-lists", new { name = "Compra mensual" });
+        listResponse.EnsureSuccessStatusCode();
+        var listId = (await listResponse.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+
+        (await SendJson(owner.Token, HttpMethod.Post, $"/api/homes/{homeId}/shopping-lists/{listId}/items", new { name = "Leche", quantity = 1, unit = "unidad" })).EnsureSuccessStatusCode();
+        (await SendJson(owner.Token, HttpMethod.Post, $"/api/homes/{homeId}/shopping-lists/{listId}/items", new { name = "Pan", quantity = 2, unit = "unidad" })).EnsureSuccessStatusCode();
+
+        var response = await Send(owner.Token, HttpMethod.Get, $"/api/homes/{homeId}/shopping-lists");
+        response.EnsureSuccessStatusCode();
+        var lists = await response.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(2, lists[0].GetProperty("items").GetArrayLength());
     }
 
     private Task<HttpResponseMessage> CreateEntry(string token, Guid homeId, string type, string category, string description, decimal amount, string occurredOn) =>

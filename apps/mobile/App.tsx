@@ -166,7 +166,11 @@ function useOfflineQueue(queryClient: QueryClient) {
       if (resource === "products")
         queryClient.invalidateQueries({ queryKey: ["alerts"] });
       if (resource === "shopping-lists")
+      {
         queryClient.invalidateQueries({ queryKey: ["budget"] });
+        queryClient.invalidateQueries({ queryKey: ["products"] });
+        queryClient.invalidateQueries({ queryKey: ["alerts"] });
+      }
     };
     const unsubscribeQueue = offlineQueue.subscribe(subscriber);
     const unsubscribe = NetInfo.addEventListener((state) => {
@@ -293,7 +297,11 @@ function useHomeRealtime(homeId: string | undefined, queryClient: QueryClient) {
       if (resource === "products")
         queryClient.invalidateQueries({ queryKey: ["alerts", homeId] });
       if (resource === "shopping-lists")
+      {
         queryClient.invalidateQueries({ queryKey: ["budget", homeId] });
+        queryClient.invalidateQueries({ queryKey: ["products", homeId] });
+        queryClient.invalidateQueries({ queryKey: ["alerts", homeId] });
+      }
     };
 
     connection.on("HomeChanged", refreshResource);
@@ -1855,6 +1863,7 @@ function ShoppingBoard({
     item: ShoppingItem;
   }>();
   const [purchasePrice, setPurchasePrice] = useState("");
+  const [confirmInventory, setConfirmInventory] = useState(true);
   const refresh = () =>
     qc.invalidateQueries({ queryKey: ["shopping-lists", homeId] });
   const addItem = useMutation({
@@ -1868,6 +1877,8 @@ function ShoppingBoard({
       setActiveList(undefined);
       refresh();
     },
+    onError: (error) =>
+      Alert.alert("No se pudo añadir el producto", messageFrom(error)),
   });
   const toggle = useMutation({
     mutationFn: ({
@@ -1875,11 +1886,13 @@ function ShoppingBoard({
       item,
       isPurchased,
       actualPrice,
+      confirmReceipt,
     }: {
       listId: string;
       item: ShoppingItem;
       isPurchased: boolean;
       actualPrice?: number | null;
+      confirmReceipt?: boolean;
     }) =>
       queueableRequest(
         homeId,
@@ -1890,6 +1903,7 @@ function ShoppingBoard({
             isPurchased,
             actualPrice,
             budgetCategory: "Alimentación y supermercado",
+            confirmReceipt,
           }),
         },
       ),
@@ -1898,6 +1912,8 @@ function ShoppingBoard({
       setPurchasePrice("");
       refresh();
       qc.invalidateQueries({ queryKey: ["budget", homeId] });
+      qc.invalidateQueries({ queryKey: ["products", homeId] });
+      qc.invalidateQueries({ queryKey: ["alerts", homeId] });
     },
   });
   const receive = useMutation({
@@ -1949,16 +1965,23 @@ function ShoppingBoard({
                 key={item.id}
                 style={styles.shoppingRow}
                 onPress={() => {
-                  if (item.isPurchased)
-                    toggle.mutate({
-                      listId: list.id,
-                      item,
-                      isPurchased: false,
-                      actualPrice: null,
-                    });
-                  else {
+                  if (item.isPurchased) {
+                    if (item.isReceived)
+                      Alert.alert(
+                        "Producto ya recibido",
+                        "Este producto ya se añadió al inventario y no puede desmarcarse.",
+                      );
+                    else
+                      toggle.mutate({
+                        listId: list.id,
+                        item,
+                        isPurchased: false,
+                        actualPrice: null,
+                      });
+                  } else {
                     setPurchaseTarget({ listId: list.id, item });
                     setPurchasePrice("");
+                    setConfirmInventory(true);
                   }
                 }}
               >
@@ -2042,12 +2065,15 @@ function ShoppingBoard({
               <Pressable
                 style={[
                   styles.button,
-                  !itemName.trim() && styles.disabledButton,
+                  (!itemName.trim() || addItem.isPending) &&
+                    styles.disabledButton,
                 ]}
-                disabled={!itemName.trim()}
+                disabled={!itemName.trim() || addItem.isPending}
                 onPress={() => addItem.mutate()}
               >
-                <Text style={styles.buttonText}>Añadir</Text>
+                <Text style={styles.buttonText}>
+                  {addItem.isPending ? "Añadiendo…" : "Añadir"}
+                </Text>
               </Pressable>
             </View>
           </View>
@@ -2086,6 +2112,32 @@ function ShoppingBoard({
               value={purchasePrice}
               onChangeText={setPurchasePrice}
             />
+            <Pressable
+              accessibilityRole="checkbox"
+              accessibilityState={{ checked: confirmInventory }}
+              accessibilityLabel="Añadir la compra al inventario"
+              style={styles.inventoryConfirmation}
+              onPress={() => setConfirmInventory((value) => !value)}
+            >
+              <View
+                style={[
+                  styles.smallCheck,
+                  confirmInventory && styles.smallCheckDone,
+                ]}
+              >
+                <Text style={styles.smallCheckText}>
+                  {confirmInventory ? "✓" : ""}
+                </Text>
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.inventoryConfirmationTitle}>
+                  Ya está en casa
+                </Text>
+                <Text style={styles.muted}>
+                  Añadir también la cantidad al inventario.
+                </Text>
+              </View>
+            </Pressable>
             <View style={styles.modalActions}>
               <AccessibleButton
                 label="Cancelar"
@@ -2108,6 +2160,7 @@ function ShoppingBoard({
                     ...purchaseTarget,
                     isPurchased: true,
                     actualPrice: Number(purchasePrice.replace(",", ".")),
+                    confirmReceipt: confirmInventory,
                   })
                 }
               />
@@ -5423,6 +5476,17 @@ const styles = StyleSheet.create({
   shoppingName: { flex: 1, color: "#34483E", fontSize: 15 },
   shoppingAmount: { alignItems: "flex-end", gap: 2 },
   shoppingPrice: { color: "#755B78", fontWeight: "800" },
+  inventoryConfirmation: {
+    minHeight: 58,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+    marginTop: 8,
+    padding: 12,
+    borderRadius: 14,
+    backgroundColor: "#F1EAF4",
+  },
+  inventoryConfirmationTitle: { color: "#4E4051", fontWeight: "800" },
   receiveButton: {
     marginTop: 14,
     padding: 12,
