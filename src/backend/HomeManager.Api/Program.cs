@@ -808,12 +808,26 @@ secured.MapPatch("/homes/{homeId:guid}/shopping-lists/{listId:guid}/items/{itemI
 {
     var userId=p.UserId();if(!await IsMember(db,homeId,userId))return Results.Forbid();
     if(input.ActualPrice<0)return Results.BadRequest(new{message="El precio no puede ser negativo."});
-    var category=string.IsNullOrWhiteSpace(input.BudgetCategory)?"Alimentación y supermercado":input.BudgetCategory.Trim();
-    if(category.Length>80)return Results.BadRequest(new{message="La categoría no puede superar 80 caracteres."});
+    if(input.Name is not null&&(string.IsNullOrWhiteSpace(input.Name)||input.Name.Trim().Length>120))return Results.BadRequest(new{message="El nombre del producto es obligatorio."});
+    if(input.Quantity is not null&&(input.Quantity<=0||input.Quantity>100_000))return Results.BadRequest(new{message="La cantidad debe ser mayor que cero."});
+    if(input.Unit is not null&&(string.IsNullOrWhiteSpace(input.Unit)||input.Unit.Trim().Length>30))return Results.BadRequest(new{message="La unidad no es válida."});
+    string? category=string.IsNullOrWhiteSpace(input.BudgetCategory)?null:input.BudgetCategory.Trim();
+    if(category?.Length>80)return Results.BadRequest(new{message="La categoría no puede superar 80 caracteres."});
     await using var transaction=await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable);
     var item=await db.ShoppingListItems.Include(x=>x.ShoppingList).SingleOrDefaultAsync(x=>x.Id==itemId&&x.ShoppingListId==listId&&x.ShoppingList.HomeId==homeId);
     if(item is null)return Results.NotFound();
+    var editsDetails=input.Name is not null||input.Quantity is not null||input.Unit is not null;
+    if(item.IsReceived&&editsDetails)return Results.BadRequest(new{message="El producto ya entró en el inventario y se conserva como historial de compra."});
     if(item.IsReceived&&!input.IsPurchased)return Results.BadRequest(new{message="El producto ya entró en el inventario y no puede desmarcarse como comprado."});
+    if(input.Name is not null)
+    {
+        var name=input.Name.Trim();if(!string.Equals(item.Name,name,StringComparison.OrdinalIgnoreCase))item.ProductId=null;item.Name=name;
+    }
+    if(input.Quantity is not null)item.Quantity=input.Quantity.Value;
+    if(input.Unit is not null)
+    {
+        var unit=input.Unit.Trim();if(!string.Equals(item.Unit,unit,StringComparison.OrdinalIgnoreCase))item.ProductId=null;item.Unit=unit;
+    }
     var linkedEntry=await db.BudgetEntries.SingleOrDefaultAsync(x=>x.HomeId==homeId&&x.ShoppingListItemId==itemId);
     item.IsPurchased=input.IsPurchased;
     item.ActualPrice=input.IsPurchased?(input.ActualPrice??item.ActualPrice):null;
@@ -822,12 +836,12 @@ secured.MapPatch("/homes/{homeId:guid}/shopping-lists/{listId:guid}/items/{itemI
         if(linkedEntry is null)
         {
             var homeTimeZone=await db.Homes.Where(x=>x.Id==homeId).Select(x=>x.TimeZone).SingleAsync();
-            linkedEntry=new BudgetEntry{HomeId=homeId,CreatedById=userId,Type="Expense",Category=category,Description=$"{item.ShoppingList.Name}: {item.Name}",Amount=item.ActualPrice.Value,OccurredOn=HomeDate(homeTimeZone),ShoppingListItemId=item.Id};
+            linkedEntry=new BudgetEntry{HomeId=homeId,CreatedById=userId,Type="Expense",Category=category??"Alimentación y supermercado",Description=$"{item.ShoppingList.Name}: {item.Name}",Amount=item.ActualPrice.Value,OccurredOn=HomeDate(homeTimeZone),ShoppingListItemId=item.Id};
             db.BudgetEntries.Add(linkedEntry);
         }
         else
         {
-            linkedEntry.Category=category;linkedEntry.Description=$"{item.ShoppingList.Name}: {item.Name}";linkedEntry.Amount=item.ActualPrice.Value;
+            if(category is not null)linkedEntry.Category=category;linkedEntry.Description=$"{item.ShoppingList.Name}: {item.Name}";linkedEntry.Amount=item.ActualPrice.Value;
         }
     }
     else if(linkedEntry is not null)db.BudgetEntries.Remove(linkedEntry);
@@ -1191,7 +1205,7 @@ static void TryDeleteFileAndEmptyParent(string path, ILogger logger)
 }
 public partial class Program { }
 public record CreatedRefreshToken(string RawToken, RefreshToken Entity); public record RegisterRequest(string Name,string Email,string Password); public record LoginRequest(string Email,string Password); public record RefreshSessionRequest(string RefreshToken); public record PasswordResetRequest(string Email); public record PasswordResetConfirmRequest(string Token,string NewPassword); public record UpdateProfileRequest(string Name,string Email,string CurrentPassword); public record ChangePasswordRequest(string CurrentPassword,string NewPassword); public record DeleteAccountRequest(string Password,string Confirmation); public record CreateHomeRequest(string Name,string? TimeZone); public record InviteRequest(string Email); public record UpdateMemberRoleRequest(string Role); public record PushDeviceRequest(string ExpoPushToken,string Platform); public record CreateReminderRequest(string TargetType,Guid TargetId,DateTimeOffset ScheduledAt,string IdempotencyKey);
-public record CreateTaskRequest(string Title,string? Description,DateTimeOffset? DueAt,string? Priority,Guid? AssignedUserId,string[]? Checklist); public record UpdateTaskRequest(string? Title,string? Description,DateTimeOffset? DueAt,string? Priority,string? Status,Guid? AssignedUserId); public record AddChecklistItemRequest(string Title); public record ToggleChecklistItemRequest(bool IsCompleted); public record CreateEventRequest(string Title,DateTimeOffset StartsAt,DateTimeOffset? EndsAt,bool IsPrivate=false); public record CreateMealRequest(string Title,string MealType,DateOnly PlannedFor,Guid? RecipeId=null); public record CreateProductRequest(string Name,decimal Quantity,string Unit,decimal MinimumQuantity,string? Location,string? Barcode=null); public record AssignBarcodeRequest(string Barcode); public record CreateShoppingListRequest(string Name); public record RecipeIngredientRequest(string Name,decimal Quantity,string Unit,Guid? ProductId); public record CreateRecipeRequest(string Name,string? Description,int Servings,int PreparationMinutes,RecipeIngredientRequest[] Ingredients); public record InventoryMovementRequest(decimal QuantityDelta,string Reason,string IdempotencyKey); public record CreateInventoryBatchRequest(decimal Quantity,DateOnly ExpiresOn,string? LotCode,string? Location,string IdempotencyKey); public record ConsumeInventoryBatchRequest(decimal Quantity,string IdempotencyKey); public record CreateShoppingItemRequest(string Name,decimal Quantity,string Unit,Guid? ProductId); public record UpdateShoppingItemRequest(bool IsPurchased,decimal? ActualPrice,string? BudgetCategory=null,bool ConfirmReceipt=false); public record ReceiveShoppingListRequest(string IdempotencyKey); public record CreateBudgetEntryRequest(string Type,string Category,string Description,decimal Amount,DateOnly OccurredOn,string? Notes); public record CreateIssueRequest(string Title,string? Description,string? Location,string? Priority,Guid? AssignedUserId); public record UpdateIssueRequest(string? Status,Guid? AssignedUserId); public record UpdateDocumentAccessRequest(bool IsPrivate,Guid[] AllowedUserIds);
+public record CreateTaskRequest(string Title,string? Description,DateTimeOffset? DueAt,string? Priority,Guid? AssignedUserId,string[]? Checklist); public record UpdateTaskRequest(string? Title,string? Description,DateTimeOffset? DueAt,string? Priority,string? Status,Guid? AssignedUserId); public record AddChecklistItemRequest(string Title); public record ToggleChecklistItemRequest(bool IsCompleted); public record CreateEventRequest(string Title,DateTimeOffset StartsAt,DateTimeOffset? EndsAt,bool IsPrivate=false); public record CreateMealRequest(string Title,string MealType,DateOnly PlannedFor,Guid? RecipeId=null); public record CreateProductRequest(string Name,decimal Quantity,string Unit,decimal MinimumQuantity,string? Location,string? Barcode=null); public record AssignBarcodeRequest(string Barcode); public record CreateShoppingListRequest(string Name); public record RecipeIngredientRequest(string Name,decimal Quantity,string Unit,Guid? ProductId); public record CreateRecipeRequest(string Name,string? Description,int Servings,int PreparationMinutes,RecipeIngredientRequest[] Ingredients); public record InventoryMovementRequest(decimal QuantityDelta,string Reason,string IdempotencyKey); public record CreateInventoryBatchRequest(decimal Quantity,DateOnly ExpiresOn,string? LotCode,string? Location,string IdempotencyKey); public record ConsumeInventoryBatchRequest(decimal Quantity,string IdempotencyKey); public record CreateShoppingItemRequest(string Name,decimal Quantity,string Unit,Guid? ProductId); public record UpdateShoppingItemRequest(bool IsPurchased,decimal? ActualPrice,string? BudgetCategory=null,bool ConfirmReceipt=false,string? Name=null,decimal? Quantity=null,string? Unit=null); public record ReceiveShoppingListRequest(string IdempotencyKey); public record CreateBudgetEntryRequest(string Type,string Category,string Description,decimal Amount,DateOnly OccurredOn,string? Notes); public record CreateIssueRequest(string Title,string? Description,string? Location,string? Priority,Guid? AssignedUserId); public record UpdateIssueRequest(string? Status,Guid? AssignedUserId); public record UpdateDocumentAccessRequest(bool IsPrivate,Guid[] AllowedUserIds);
 static class ClaimsExtensions
 {
     public static Guid UserId(this ClaimsPrincipal principal)

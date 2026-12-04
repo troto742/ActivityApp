@@ -1862,6 +1862,8 @@ function ShoppingBoard({
   isLoading: boolean;
 }) {
   const qc = useQueryClient();
+  const { width: shoppingWidth } = useWindowDimensions();
+  const showShoppingColumns = shoppingWidth >= 760;
   const [activeList, setActiveList] = useState<string>();
   const [itemName, setItemName] = useState("");
   const [itemQuantity, setItemQuantity] = useState("1");
@@ -1874,6 +1876,13 @@ function ShoppingBoard({
     listId: string;
     item: ShoppingItem;
   }>();
+  const [editTarget, setEditTarget] = useState<{
+    listId: string;
+    item: ShoppingItem;
+  }>();
+  const [editItemName, setEditItemName] = useState("");
+  const [editItemQuantity, setEditItemQuantity] = useState("1");
+  const [editItemUnit, setEditItemUnit] = useState("unidad");
   const [purchasePrice, setPurchasePrice] = useState("");
   const [confirmInventory, setConfirmInventory] = useState(true);
   const refresh = () =>
@@ -1937,6 +1946,42 @@ function ShoppingBoard({
       qc.invalidateQueries({ queryKey: ["alerts", homeId] });
     },
   });
+  const updateItem = useMutation({
+    mutationFn: ({
+      listId,
+      item,
+      name,
+      quantity,
+      unit,
+    }: {
+      listId: string;
+      item: ShoppingItem;
+      name: string;
+      quantity: number;
+      unit: string;
+    }) =>
+      queueableRequest(
+        homeId,
+        `/api/homes/${homeId}/shopping-lists/${listId}/items/${item.id}`,
+        {
+          method: "PATCH",
+          body: JSON.stringify({
+            isPurchased: item.isPurchased,
+            actualPrice: item.actualPrice ?? null,
+            name,
+            quantity,
+            unit,
+          }),
+        },
+      ),
+    onSuccess: () => {
+      setEditTarget(undefined);
+      refresh();
+      qc.invalidateQueries({ queryKey: ["budget", homeId] });
+    },
+    onError: (error) =>
+      Alert.alert("No se pudo modificar el producto", messageFrom(error)),
+  });
   const removeItem = useMutation({
     mutationFn: ({ listId, itemId }: { listId: string; itemId: string }) =>
       queueableRequest(
@@ -1985,8 +2030,34 @@ function ShoppingBoard({
       ?.items.map((item) => item.name) ?? [];
   const customAlreadyAdded =
     !!itemName.trim() && hasShoppingItem(activeItemNames, itemName);
+  const numericEditItemQuantity = Number(editItemQuantity.replace(",", "."));
+  const validEditItem =
+    !!editItemName.trim() &&
+    !!editItemUnit.trim() &&
+    Number.isFinite(numericEditItemQuantity) &&
+    numericEditItemQuantity > 0;
   const numericItemQuantity = Number(itemQuantity.replace(",", "."));
   const validItemQuantity = numericItemQuantity > 0;
+  const toggleShoppingItem = (listId: string, item: ShoppingItem) => {
+    if (item.isPurchased) {
+      if (item.isReceived)
+        Alert.alert(
+          "Producto ya recibido",
+          "Este producto ya se añadió al inventario y no puede desmarcarse.",
+        );
+      else
+        toggle.mutate({
+          listId,
+          item,
+          isPurchased: false,
+          actualPrice: null,
+        });
+    } else {
+      setPurchaseTarget({ listId, item });
+      setPurchasePrice("");
+      setConfirmInventory(true);
+    }
+  };
   if (isLoading) return <ActivityIndicator />;
   if (!lists.length)
     return (
@@ -2037,57 +2108,42 @@ function ShoppingBoard({
                 </Pressable>
               </View>
             </View>
-            {list.items?.map((item) => (
-              <View key={item.id} style={styles.shoppingRow}>
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={
-                    item.isPurchased
-                      ? `${item.name}, comprado`
-                      : `Marcar ${item.name} como comprado`
-                  }
-                  style={styles.shoppingRowMain}
-                  onPress={() => {
-                    if (item.isPurchased) {
-                      if (item.isReceived)
-                        Alert.alert(
-                          "Producto ya recibido",
-                          "Este producto ya se añadió al inventario y no puede desmarcarse.",
-                        );
-                      else
-                        toggle.mutate({
-                          listId: list.id,
-                          item,
-                          isPurchased: false,
-                          actualPrice: null,
-                        });
-                    } else {
-                      setPurchaseTarget({ listId: list.id, item });
-                      setPurchasePrice("");
-                      setConfirmInventory(true);
-                    }
-                  }}
+            <View style={styles.shoppingItemsGrid}>
+              {list.items?.map((item) => (
+                <View
+                  key={item.id}
+                  style={[
+                    styles.shoppingItemCard,
+                    showShoppingColumns && styles.shoppingItemCardWide,
+                  ]}
                 >
-                  <View
-                    style={[
-                      styles.smallCheck,
-                      item.isPurchased && styles.smallCheckDone,
-                    ]}
-                  >
-                    <Text style={styles.smallCheckText}>
-                      {item.isPurchased ? "✓" : ""}
+                  <View style={styles.shoppingItemHeader}>
+                    <Text
+                      style={[
+                        styles.shoppingName,
+                        item.isPurchased && styles.completedText,
+                      ]}
+                    >
+                      {item.name}
                     </Text>
+                    <View
+                      style={[
+                        styles.shoppingStatusBadge,
+                        item.isPurchased && styles.shoppingStatusPurchased,
+                        item.isReceived && styles.shoppingStatusReceived,
+                      ]}
+                    >
+                      <Text style={styles.shoppingStatusText}>
+                        {item.isReceived
+                          ? "En inventario"
+                          : item.isPurchased
+                            ? "Comprado"
+                            : "Pendiente"}
+                      </Text>
+                    </View>
                   </View>
-                  <Text
-                    style={[
-                      styles.shoppingName,
-                      item.isPurchased && styles.completedText,
-                    ]}
-                  >
-                    {item.name}
-                  </Text>
-                  <View style={styles.shoppingAmount}>
-                    <Text style={styles.muted}>
+                  <View style={styles.shoppingItemMeta}>
+                    <Text style={styles.shoppingQuantityBadge}>
                       {item.quantity} {item.unit}
                     </Text>
                     {item.actualPrice != null && (
@@ -2096,31 +2152,66 @@ function ShoppingBoard({
                       </Text>
                     )}
                   </View>
-                </Pressable>
-                {!item.isReceived && (
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={`Borrar ${item.name}`}
-                    style={styles.shoppingDeleteButton}
-                    disabled={removeItem.isPending}
-                    onPress={() =>
-                      confirmDestructiveAction(
-                        "Borrar producto",
-                        `¿Quieres quitar “${item.name}” de esta lista?`,
-                        "Borrar",
-                        () =>
-                          removeItem.mutate({
-                            listId: list.id,
-                            itemId: item.id,
-                          }),
-                      )
-                    }
-                  >
-                    <Text style={styles.shoppingDeleteText}>×</Text>
-                  </Pressable>
-                )}
-              </View>
-            ))}
+                  {!item.isReceived ? (
+                    <View style={styles.shoppingItemActions}>
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel={
+                          item.isPurchased
+                            ? `Desmarcar ${item.name} como comprado`
+                            : `Marcar ${item.name} como comprado`
+                        }
+                        style={styles.shoppingPurchaseButton}
+                        disabled={toggle.isPending}
+                        onPress={() => toggleShoppingItem(list.id, item)}
+                      >
+                        <Text style={styles.shoppingPurchaseText}>
+                          {item.isPurchased ? "Desmarcar" : "Comprar"}
+                        </Text>
+                      </Pressable>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={`Editar ${item.name}`}
+                      style={styles.shoppingEditButton}
+                      disabled={updateItem.isPending}
+                      onPress={() => {
+                        setEditTarget({ listId: list.id, item });
+                        setEditItemName(item.name);
+                        setEditItemQuantity(String(item.quantity));
+                        setEditItemUnit(item.unit);
+                      }}
+                    >
+                      <Text style={styles.shoppingEditText}>Editar</Text>
+                    </Pressable>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={`Borrar ${item.name}`}
+                      style={styles.shoppingDeleteButton}
+                      disabled={removeItem.isPending}
+                      onPress={() =>
+                        confirmDestructiveAction(
+                          "Borrar producto",
+                          `¿Quieres quitar “${item.name}” de esta lista?`,
+                          "Borrar",
+                          () =>
+                            removeItem.mutate({
+                              listId: list.id,
+                              itemId: item.id,
+                            }),
+                        )
+                      }
+                    >
+                      <Text style={styles.shoppingDeleteText}>Eliminar</Text>
+                    </Pressable>
+                    </View>
+                  ) : (
+                    <Text style={styles.shoppingReceivedHelp}>
+                      Recibido y guardado en el inventario
+                    </Text>
+                  )}
+                </View>
+              ))}
+            </View>
             {!!list.items?.some((x) => x.isPurchased && !x.isReceived) && (
               <Pressable
                 style={styles.receiveButton}
@@ -2340,6 +2431,125 @@ function ShoppingBoard({
               </Pressable>
             </View>
             </ScrollView>
+          </View>
+        </View>
+      </Modal>
+      <Modal
+        visible={!!editTarget}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setEditTarget(undefined)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalCard}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>Modificar producto</Text>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Cerrar edición del producto"
+                style={styles.closeButton}
+                onPress={() => setEditTarget(undefined)}
+              >
+                <Text style={styles.closeButtonText}>×</Text>
+              </Pressable>
+            </View>
+            <Text style={styles.fieldLabel}>Nombre</Text>
+            <TextInput
+              autoFocus
+              accessibilityLabel="Nombre del producto"
+              style={styles.input}
+              value={editItemName}
+              onChangeText={setEditItemName}
+            />
+            <Text style={styles.fieldLabel}>Cantidad</Text>
+            <View style={styles.shoppingQuantityRow}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Reducir cantidad del producto"
+                style={styles.shoppingQuantityButton}
+                onPress={() =>
+                  setEditItemQuantity(
+                    String(Math.max(0.1, (numericEditItemQuantity || 1) - 1)),
+                  )
+                }
+              >
+                <Text style={styles.shoppingQuantityButtonText}>−</Text>
+              </Pressable>
+              <TextInput
+                accessibilityLabel="Cantidad editada del producto"
+                style={styles.shoppingQuantityInput}
+                keyboardType="decimal-pad"
+                value={editItemQuantity}
+                onChangeText={setEditItemQuantity}
+              />
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Aumentar cantidad del producto"
+                style={styles.shoppingQuantityButton}
+                onPress={() =>
+                  setEditItemQuantity(
+                    String((numericEditItemQuantity || 0) + 1),
+                  )
+                }
+              >
+                <Text style={styles.shoppingQuantityButtonText}>＋</Text>
+              </Pressable>
+            </View>
+            <Text style={styles.fieldLabel}>Unidad</Text>
+            <View style={styles.shoppingUnitRow}>
+              {shoppingUnits.map((unit) => (
+                <Pressable
+                  key={unit}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: editItemUnit === unit }}
+                  style={[
+                    styles.shoppingUnitChip,
+                    editItemUnit === unit && styles.shoppingUnitChipActive,
+                  ]}
+                  onPress={() => setEditItemUnit(unit)}
+                >
+                  <Text
+                    style={[
+                      styles.shoppingUnitText,
+                      editItemUnit === unit && styles.shoppingUnitTextActive,
+                    ]}
+                  >
+                    {unit}
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
+            <TextInput
+              accessibilityLabel="Unidad personalizada del producto"
+              style={styles.input}
+              placeholder="Otra unidad, por ejemplo cajas"
+              value={editItemUnit}
+              onChangeText={setEditItemUnit}
+            />
+            <View style={styles.modalActions}>
+              <AccessibleButton
+                label="Cancelar"
+                style={styles.secondaryButton}
+                textStyle={styles.secondaryButtonText}
+                onPress={() => setEditTarget(undefined)}
+              />
+              <AccessibleButton
+                label="Guardar cambios"
+                busy={updateItem.isPending}
+                disabled={!editTarget || !validEditItem}
+                style={styles.button}
+                textStyle={styles.buttonText}
+                onPress={() =>
+                  editTarget &&
+                  updateItem.mutate({
+                    ...editTarget,
+                    name: editItemName.trim(),
+                    quantity: numericEditItemQuantity,
+                    unit: editItemUnit.trim(),
+                  })
+                }
+              />
+            </View>
           </View>
         </View>
       </Modal>
@@ -5730,7 +5940,9 @@ const styles = StyleSheet.create({
   },
   smallPrimaryText: { fontWeight: "700", color: "#2E6B4E" },
   shoppingListActions: {
-    alignItems: "flex-end",
+    flexDirection: "row",
+    flexWrap: "wrap",
+    justifyContent: "flex-end",
     gap: 7,
   },
   shoppingListDeleteButton: {
@@ -5741,33 +5953,102 @@ const styles = StyleSheet.create({
     backgroundColor: "#F8E8ED",
   },
   shoppingListDeleteText: { color: "#A34F69", fontWeight: "800" },
-  shoppingRow: {
+  shoppingItemsGrid: {
     flexDirection: "row",
-    alignItems: "center",
-    gap: 6,
-    borderBottomWidth: 1,
-    borderBottomColor: "#EFEEE8",
-  },
-  shoppingRowMain: {
-    flex: 1,
-    minHeight: 52,
-    flexDirection: "row",
-    alignItems: "center",
+    flexWrap: "wrap",
     gap: 10,
-    paddingVertical: 8,
+    marginTop: 14,
   },
-  shoppingName: { flex: 1, color: "#34483E", fontSize: 15 },
-  shoppingAmount: { alignItems: "flex-end", gap: 2 },
-  shoppingPrice: { color: "#755B78", fontWeight: "800" },
-  shoppingDeleteButton: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
+  shoppingItemCard: {
+    width: "100%",
+    minHeight: 146,
+    justifyContent: "space-between",
+    gap: 12,
+    padding: 14,
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: "#EADFEB",
+    backgroundColor: "#FFFDFE",
+  },
+  shoppingItemCardWide: { width: "48%", flexGrow: 1 },
+  shoppingItemHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+  },
+  shoppingName: {
+    flex: 1,
+    color: "#4E4051",
+    fontSize: 16,
+    fontWeight: "800",
+  },
+  shoppingStatusBadge: {
+    paddingHorizontal: 9,
+    paddingVertical: 5,
+    borderRadius: 999,
+    backgroundColor: "#F4E9D9",
+  },
+  shoppingStatusPurchased: { backgroundColor: "#EADDF0" },
+  shoppingStatusReceived: { backgroundColor: "#DDEEE5" },
+  shoppingStatusText: { color: "#655465", fontSize: 11, fontWeight: "800" },
+  shoppingItemMeta: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 10,
+  },
+  shoppingQuantityBadge: {
+    color: "#654E6B",
+    fontWeight: "700",
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 10,
+    backgroundColor: "#F6EFF7",
+  },
+  shoppingPrice: { color: "#755B78", fontSize: 16, fontWeight: "900" },
+  shoppingItemActions: {
+    flexDirection: "row",
+    alignItems: "stretch",
+    gap: 6,
+  },
+  shoppingPurchaseButton: {
+    flex: 1,
+    minHeight: 44,
     alignItems: "center",
     justifyContent: "center",
+    paddingHorizontal: 8,
+    borderRadius: 13,
+    backgroundColor: "#DDEEE5",
+  },
+  shoppingPurchaseText: { color: "#37664F", fontSize: 12, fontWeight: "900" },
+  shoppingEditButton: {
+    flex: 1,
+    minHeight: 44,
+    alignItems: "center",
+    justifyContent: "center",
+    paddingHorizontal: 8,
+    borderRadius: 13,
+    backgroundColor: "#F1E8F4",
+  },
+  shoppingEditText: { color: "#654E6B", fontSize: 12, fontWeight: "800" },
+  shoppingDeleteButton: {
+    flex: 1,
+    minHeight: 44,
+    borderRadius: 13,
+    alignItems: "center",
+    justifyContent: "center",
+    paddingHorizontal: 8,
     backgroundColor: "#F8E8ED",
   },
-  shoppingDeleteText: { color: "#A34F69", fontSize: 24, lineHeight: 26 },
+  shoppingDeleteText: { color: "#A34F69", fontSize: 12, fontWeight: "900" },
+  shoppingReceivedHelp: {
+    color: "#47715B",
+    fontSize: 12,
+    fontWeight: "700",
+    paddingTop: 8,
+    borderTopWidth: 1,
+    borderTopColor: "#E2EEE7",
+  },
   shoppingPresetModal: { maxHeight: "92%" },
   shoppingPresetContent: { gap: 10, paddingBottom: 4 },
   shoppingPresetHelp: { color: "#766779", lineHeight: 20 },
