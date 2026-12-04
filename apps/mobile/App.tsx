@@ -44,6 +44,7 @@ import {
 import { AccessibleButton } from "./AccessibleButton";
 import { createAuthSessionManager } from "./authSession";
 import { HomeSwitcher } from "./HomeSwitcher";
+import { TaskCreationFields } from "./TaskCreationFields";
 import {
   getInvitationToken,
   getPasswordResetToken,
@@ -3013,12 +3014,16 @@ function CreateResourceModal({
   kind,
   title,
   date,
+  time,
+  taskSuggestion,
   assignee,
   reminderMinutes,
   members,
   isSaving,
   onTitle,
   onDate,
+  onTime,
+  onTaskSuggestion,
   onAssignee,
   onReminder,
   onClose,
@@ -3028,18 +3033,23 @@ function CreateResourceModal({
   kind: Kind;
   title: string;
   date: string;
+  time: string;
+  taskSuggestion: string;
   assignee?: string;
   reminderMinutes: string;
   members: Member[];
   isSaving: boolean;
   onTitle: (value: string) => void;
   onDate: (value: string) => void;
+  onTime: (value: string) => void;
+  onTaskSuggestion: (value: string) => void;
   onAssignee: (value?: string) => void;
   onReminder: (value: string) => void;
   onClose: () => void;
   onSave: () => void;
 }) {
   const needsDate = kind === "tasks" || kind === "events" || kind === "meals";
+  const validTaskTime = /^([01]\d|2[0-3]):[0-5]\d$/.test(time);
   return (
     <Modal
       visible={visible}
@@ -3063,20 +3073,34 @@ function CreateResourceModal({
               <Text style={styles.closeButtonText}>×</Text>
             </Pressable>
           </View>
-          <Text style={styles.fieldLabel}>
-            {kind === "products"
-              ? "Nombre del producto"
-              : kind === "shopping-lists"
-                ? "Nombre de la lista"
-                : "Título"}
-          </Text>
-          <TextInput
-            autoFocus
-            style={styles.input}
-            placeholder={createPlaceholders[kind]}
-            value={title}
-            onChangeText={onTitle}
-          />
+          {kind === "tasks" ? (
+            <TaskCreationFields
+              key={visible ? "visible" : "hidden"}
+              title={title}
+              time={time}
+              taskSuggestion={taskSuggestion}
+              onTitle={onTitle}
+              onTime={onTime}
+              onTaskSuggestion={onTaskSuggestion}
+            />
+          ) : (
+            <>
+              <Text style={styles.fieldLabel}>
+                {kind === "products"
+                  ? "Nombre del producto"
+                  : kind === "shopping-lists"
+                    ? "Nombre de la lista"
+                    : "Título"}
+              </Text>
+              <TextInput
+                autoFocus
+                style={styles.input}
+                placeholder={createPlaceholders[kind]}
+                value={title}
+                onChangeText={onTitle}
+              />
+            </>
+          )}
           {needsDate && (
             <>
               <Text style={styles.fieldLabel}>Fecha</Text>
@@ -3148,9 +3172,16 @@ function CreateResourceModal({
             <Pressable
               style={[
                 styles.button,
-                (!title.trim() || isSaving) && styles.disabledButton,
+                (!title.trim() ||
+                  (kind === "tasks" && !validTaskTime) ||
+                  isSaving) &&
+                  styles.disabledButton,
               ]}
-              disabled={!title.trim() || isSaving}
+              disabled={
+                !title.trim() ||
+                (kind === "tasks" && !validTaskTime) ||
+                isSaving
+              }
               onPress={onSave}
             >
               <Text style={styles.buttonText}>
@@ -3719,6 +3750,8 @@ function HomeApp({ onLogout }: { onLogout: () => void }) {
   const [homeName, setHomeName] = useState("");
   const [tab, setTab] = useState<Kind>("tasks");
   const [title, setTitle] = useState("");
+  const [taskSuggestion, setTaskSuggestion] = useState("");
+  const [scheduledTime, setScheduledTime] = useState("18:00");
   const [assignee, setAssignee] = useState<string>();
   const [reminderMinutes, setReminderMinutes] = useState("none");
   const [createOpen, setCreateOpen] = useState(false);
@@ -3819,7 +3852,9 @@ function HomeApp({ onLogout }: { onLogout: () => void }) {
   });
   const add = useMutation({
     mutationFn: async () => {
-      const scheduled = new Date(`${scheduledDate}T12:00:00`);
+      const scheduled = new Date(
+        `${scheduledDate}T${tab === "tasks" ? scheduledTime : "12:00"}:00`,
+      );
       const bodies: Record<Kind, object> = {
         tasks: {
           title,
@@ -3880,6 +3915,8 @@ function HomeApp({ onLogout }: { onLogout: () => void }) {
     },
     onSuccess: () => {
       setTitle("");
+      setTaskSuggestion("");
+      setScheduledTime("18:00");
       setAssignee(undefined);
       setReminderMinutes("none");
       setCreateOpen(false);
@@ -4222,15 +4259,24 @@ function HomeApp({ onLogout }: { onLogout: () => void }) {
         kind={tab}
         title={title}
         date={scheduledDate}
+        time={scheduledTime}
+        taskSuggestion={taskSuggestion}
         assignee={assignee}
         reminderMinutes={reminderMinutes}
         members={members.data ?? []}
         isSaving={add.isPending}
         onTitle={setTitle}
         onDate={setScheduledDate}
+        onTime={setScheduledTime}
+        onTaskSuggestion={setTaskSuggestion}
         onAssignee={setAssignee}
         onReminder={setReminderMinutes}
-        onClose={() => setCreateOpen(false)}
+        onClose={() => {
+          setCreateOpen(false);
+          setTitle("");
+          setTaskSuggestion("");
+          setScheduledTime("18:00");
+        }}
         onSave={() => add.mutate()}
       />
       <Modal
@@ -4689,7 +4735,7 @@ const styles = StyleSheet.create({
   fieldLabel: {
     fontSize: 13,
     fontWeight: "700",
-    color: "#526159",
+    color: "#766779",
     marginTop: 6,
   },
   modalActions: {
