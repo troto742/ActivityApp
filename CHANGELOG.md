@@ -6,6 +6,7 @@ Este documento recoge los cambios relevantes de Home Manager. Se mantiene siguie
 
 ### Corregido
 
+- Los tableros creados con una plantilla muestran inmediatamente sus tarjetas predeterminadas, y una migración completa los tableros de rutina antiguos que estaban vacíos sin duplicar tareas.
 - Los productos de una lista de compra se pueden editar antes de recibirlos, incluyendo nombre, cantidad y unidad.
 - La confirmación para borrar productos y listas de compra ahora ejecuta la acción correctamente en web y mantiene el diálogo nativo en Android e iOS.
 

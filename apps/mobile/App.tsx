@@ -747,6 +747,8 @@ function AgendaCalendar({
       setBoardTemplate(undefined);
       setBoardCreateOpen(false);
       qc.invalidateQueries({ queryKey: ["task-boards", homeId] });
+      qc.invalidateQueries({ queryKey: ["agenda-tasks", homeId] });
+      qc.invalidateQueries({ queryKey: ["tasks", homeId] });
     },
     onError: (error) =>
       Alert.alert("No se pudo crear el tablero", messageFrom(error)),
