@@ -807,6 +807,37 @@ namespace HomeManager.Api.Migrations
                     b.ToTable("ShoppingListItems");
                 });
 
+            modelBuilder.Entity("HomeManager.Api.TaskBoard", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("CreatedById")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Description")
+                        .HasColumnType("text");
+
+                    b.Property<Guid>("HomeId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("HomeId");
+
+                    b.HasIndex("HomeId", "Name");
+
+                    b.ToTable("TaskBoards");
+                });
+
             modelBuilder.Entity("HomeManager.Api.TaskChecklistItem", b =>
                 {
                     b.Property<Guid>("Id")
@@ -842,6 +873,9 @@ namespace HomeManager.Api.Migrations
                     b.Property<Guid?>("AssignedUserId")
                         .HasColumnType("uuid");
 
+                    b.Property<Guid?>("BoardId")
+                        .HasColumnType("uuid");
+
                     b.Property<DateTimeOffset?>("CompletedAt")
                         .HasColumnType("timestamp with time zone");
 
@@ -873,6 +907,8 @@ namespace HomeManager.Api.Migrations
                         .HasColumnType("text");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("BoardId");
 
                     b.HasIndex("HomeId");
 
@@ -1025,6 +1061,16 @@ namespace HomeManager.Api.Migrations
                     b.Navigation("Task");
                 });
 
+            modelBuilder.Entity("HomeManager.Api.TaskItem", b =>
+                {
+                    b.HasOne("HomeManager.Api.TaskBoard", "Board")
+                        .WithMany("Tasks")
+                        .HasForeignKey("BoardId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.Navigation("Board");
+                });
+
             modelBuilder.Entity("HomeManager.Api.Home", b =>
                 {
                     b.Navigation("Members");
@@ -1053,6 +1099,11 @@ namespace HomeManager.Api.Migrations
             modelBuilder.Entity("HomeManager.Api.ShoppingList", b =>
                 {
                     b.Navigation("Items");
+                });
+
+            modelBuilder.Entity("HomeManager.Api.TaskBoard", b =>
+                {
+                    b.Navigation("Tasks");
                 });
 
             modelBuilder.Entity("HomeManager.Api.TaskItem", b =>

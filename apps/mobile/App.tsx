@@ -44,6 +44,7 @@ import {
 import { AccessibleButton } from "./AccessibleButton";
 import {
   agendaBoardStatuses,
+  filterTasksByBoard,
   moveAgendaStatus,
   normalizeAgendaStatus,
 } from "./agendaBoard";
@@ -171,8 +172,14 @@ function useOfflineQueue(queryClient: QueryClient) {
     const subscriber = (nextCount: number, resource?: string) => {
       setCount(nextCount);
       if (resource) queryClient.invalidateQueries({ queryKey: [resource] });
-      if (resource === "tasks")
+      if (resource === "tasks") {
         queryClient.invalidateQueries({ queryKey: ["agenda-tasks"] });
+        queryClient.invalidateQueries({ queryKey: ["task-boards"] });
+      }
+      if (resource === "task-boards") {
+        queryClient.invalidateQueries({ queryKey: ["tasks"] });
+        queryClient.invalidateQueries({ queryKey: ["agenda-tasks"] });
+      }
       if (resource === "products")
         queryClient.invalidateQueries({ queryKey: ["alerts"] });
       if (resource === "shopping-lists")
@@ -303,6 +310,11 @@ function useHomeRealtime(homeId: string | undefined, queryClient: QueryClient) {
       if (resource === "tasks") {
         queryClient.invalidateQueries({ queryKey: ["agenda-tasks", homeId] });
         queryClient.invalidateQueries({ queryKey: ["reminders", homeId] });
+        queryClient.invalidateQueries({ queryKey: ["task-boards", homeId] });
+      }
+      if (resource === "task-boards") {
+        queryClient.invalidateQueries({ queryKey: ["tasks", homeId] });
+        queryClient.invalidateQueries({ queryKey: ["agenda-tasks", homeId] });
       }
       if (resource === "products")
         queryClient.invalidateQueries({ queryKey: ["alerts", homeId] });
@@ -604,20 +616,29 @@ type ChecklistItem = {
   position: number;
 };
 type TaskItem = CalendarItem & {
+  boardId?: string | null;
   description?: string;
   priority: string;
   assignedUserId?: string;
   checklist: ChecklistItem[];
 };
+type TaskBoardDefinition = {
+  id: string;
+  name: string;
+  description?: string | null;
+  taskCount: number;
+};
 function AgendaCalendar({
   events,
   tasks,
+  boards,
   members,
   homeId,
   isLoading,
 }: {
   events: CalendarItem[];
   tasks: TaskItem[];
+  boards: TaskBoardDefinition[];
   members: Member[];
   homeId: string;
   isLoading: boolean;
@@ -628,6 +649,11 @@ function AgendaCalendar({
   const [agendaView, setAgendaView] = useState<"calendar" | "board">(
     "calendar",
   );
+  const [selectedTaskBoard, setSelectedTaskBoard] = useState("all");
+  const [boardCreateOpen, setBoardCreateOpen] = useState(false);
+  const [boardName, setBoardName] = useState("");
+  const [boardDescription, setBoardDescription] = useState("");
+  const [boardAssignmentTask, setBoardAssignmentTask] = useState<TaskItem>();
   const [month, setMonth] = useState(
     new Date(today.getFullYear(), today.getMonth(), 1),
   );
@@ -690,6 +716,61 @@ function AgendaCalendar({
     onError: (error) =>
       Alert.alert("No se pudo mover la tarea", messageFrom(error)),
   });
+  const createBoard = useMutation({
+    mutationFn: () =>
+      request(`/api/homes/${homeId}/task-boards`, {
+        method: "POST",
+        body: JSON.stringify({
+          name: boardName.trim(),
+          description: boardDescription.trim() || null,
+        }),
+      }) as Promise<TaskBoardDefinition>,
+    onSuccess: (board) => {
+      setSelectedTaskBoard(board.id);
+      setBoardName("");
+      setBoardDescription("");
+      setBoardCreateOpen(false);
+      qc.invalidateQueries({ queryKey: ["task-boards", homeId] });
+    },
+    onError: (error) =>
+      Alert.alert("No se pudo crear el tablero", messageFrom(error)),
+  });
+  const assignBoard = useMutation({
+    mutationFn: ({
+      taskId,
+      boardId,
+    }: {
+      taskId: string;
+      boardId: string | null;
+    }) =>
+      queueableRequest(
+        homeId,
+        `/api/homes/${homeId}/tasks/${taskId}/board`,
+        { method: "PATCH", body: JSON.stringify({ boardId }) },
+      ),
+    onSuccess: () => {
+      setBoardAssignmentTask(undefined);
+      qc.invalidateQueries({ queryKey: ["agenda-tasks", homeId] });
+      qc.invalidateQueries({ queryKey: ["tasks", homeId] });
+      qc.invalidateQueries({ queryKey: ["task-boards", homeId] });
+    },
+    onError: (error) =>
+      Alert.alert("No se pudo cambiar el tablero", messageFrom(error)),
+  });
+  const removeBoard = useMutation({
+    mutationFn: (boardId: string) =>
+      request(`/api/homes/${homeId}/task-boards/${boardId}`, {
+        method: "DELETE",
+      }),
+    onSuccess: () => {
+      setSelectedTaskBoard("all");
+      qc.invalidateQueries({ queryKey: ["task-boards", homeId] });
+      qc.invalidateQueries({ queryKey: ["agenda-tasks", homeId] });
+      qc.invalidateQueries({ queryKey: ["tasks", homeId] });
+    },
+    onError: (error) =>
+      Alert.alert("No se pudo eliminar el tablero", messageFrom(error)),
+  });
   const boardEvents = events
     .filter(
       (event) =>
@@ -703,9 +784,14 @@ function AgendaCalendar({
     )
     .slice(0, 8);
   const columnWidth = Math.min(300, Math.max(252, (width - 72) / 4));
+  const selectedBoard = boards.find(
+    (board) => board.id === selectedTaskBoard,
+  );
+  const displayedTasks = filterTasksByBoard(tasks, selectedTaskBoard);
   if (isLoading) return <ActivityIndicator />;
   return (
-    <ScrollView contentContainerStyle={styles.calendarScroll}>
+    <>
+      <ScrollView contentContainerStyle={styles.calendarScroll}>
       <View style={styles.agendaViewSelector}>
         {(
           [
@@ -851,14 +937,103 @@ function AgendaCalendar({
         </>
       ) : (
         <View style={styles.agendaBoard}>
+          <View style={styles.taskBoardPickerHeader}>
+            <Text style={styles.agendaSectionTitle}>Mis tableros</Text>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Crear tablero"
+              style={styles.taskBoardCreateButton}
+              onPress={() => setBoardCreateOpen(true)}
+            >
+              <Text style={styles.taskBoardCreateText}>＋ Nuevo tablero</Text>
+            </Pressable>
+          </View>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.taskBoardPicker}
+          >
+            <Pressable
+              accessibilityRole="button"
+              accessibilityState={{ selected: selectedTaskBoard === "all" }}
+              style={[
+                styles.taskBoardChip,
+                selectedTaskBoard === "all" && styles.taskBoardChipActive,
+              ]}
+              onPress={() => setSelectedTaskBoard("all")}
+            >
+              <Text style={styles.taskBoardChipText}>Todos</Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityState={{
+                selected: selectedTaskBoard === "unassigned",
+              }}
+              style={[
+                styles.taskBoardChip,
+                selectedTaskBoard === "unassigned" &&
+                  styles.taskBoardChipActive,
+              ]}
+              onPress={() => setSelectedTaskBoard("unassigned")}
+            >
+              <Text style={styles.taskBoardChipText}>Sin tablero</Text>
+            </Pressable>
+            {boards.map((board) => (
+              <Pressable
+                key={board.id}
+                accessibilityRole="button"
+                accessibilityLabel={`Abrir tablero ${board.name}`}
+                accessibilityState={{
+                  selected: selectedTaskBoard === board.id,
+                }}
+                style={[
+                  styles.taskBoardChip,
+                  selectedTaskBoard === board.id &&
+                    styles.taskBoardChipActive,
+                ]}
+                onPress={() => setSelectedTaskBoard(board.id)}
+              >
+                <Text style={styles.taskBoardChipText}>{board.name}</Text>
+                <Text style={styles.taskBoardChipCount}>{board.taskCount}</Text>
+              </Pressable>
+            ))}
+          </ScrollView>
           <View style={styles.agendaBoardIntro}>
             <View style={{ flex: 1 }}>
-              <Text style={styles.agendaBoardTitle}>Tablero del hogar</Text>
+              <Text style={styles.agendaBoardTitle}>
+                {selectedBoard?.name ??
+                  (selectedTaskBoard === "unassigned"
+                    ? "Tareas sin tablero"
+                    : "Todos los tableros")}
+              </Text>
               <Text style={styles.agendaBoardSubtitle}>
-                Mueve cada tarjeta según avance el trabajo.
+                {selectedBoard?.description ||
+                  "Mueve cada tarjeta según avance el trabajo."}
               </Text>
             </View>
-            <Text style={styles.agendaBoardTotal}>{tasks.length} tareas</Text>
+            <View style={styles.taskBoardSummaryActions}>
+              <Text style={styles.agendaBoardTotal}>
+                {displayedTasks.length} tareas
+              </Text>
+              {selectedBoard && (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={`Eliminar tablero ${selectedBoard.name}`}
+                  style={styles.taskBoardDeleteButton}
+                  disabled={removeBoard.isPending}
+                  onPress={() =>
+                    confirmDestructiveAction(
+                      "Eliminar tablero",
+                      `Las tareas de “${selectedBoard.name}” quedarán sin tablero, pero no se borrarán.`,
+                      "Eliminar",
+                      () => removeBoard.mutate(selectedBoard.id),
+                    )
+                  }
+                >
+                  <Text style={styles.taskBoardDeleteText}>Eliminar</Text>
+                </Pressable>
+              )}
+            </View>
           </View>
           <Text style={styles.agendaSectionTitle}>Próximos eventos</Text>
           {boardEvents.length ? (
@@ -895,7 +1070,7 @@ function AgendaCalendar({
             contentContainerStyle={styles.agendaColumns}
           >
             {agendaBoardStatuses.map((status, statusIndex) => {
-              const columnTasks = tasks
+              const columnTasks = displayedTasks
                 .filter((task) => normalizeAgendaStatus(task.status) === status)
                 .sort((left, right) => {
                   if (!left.dueAt) return 1;
@@ -961,6 +1136,18 @@ function AgendaCalendar({
                               {task.description}
                             </Text>
                           ) : null}
+                          <Pressable
+                            accessibilityRole="button"
+                            accessibilityLabel={`Cambiar tablero de ${task.title}`}
+                            style={styles.agendaTaskBoardButton}
+                            onPress={() => setBoardAssignmentTask(task)}
+                          >
+                            <Text style={styles.agendaTaskBoardText}>
+                              {boards.find((board) => board.id === task.boardId)
+                                ?.name ?? "Sin tablero"}{" "}
+                              · Cambiar
+                            </Text>
+                          </Pressable>
                           <View style={styles.agendaTaskMetaRow}>
                             <Text style={styles.agendaTaskMeta}>
                               {member?.name ?? "Sin asignar"}
@@ -1045,7 +1232,147 @@ function AgendaCalendar({
           </ScrollView>
         </View>
       )}
-    </ScrollView>
+      </ScrollView>
+      <Modal
+        visible={boardCreateOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setBoardCreateOpen(false)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalCard}>
+            <View style={styles.modalHeader}>
+              <View>
+                <Text style={styles.eyebrow}>AGENDA</Text>
+                <Text style={styles.modalTitle}>Nuevo tablero</Text>
+              </View>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Cerrar creación de tablero"
+                style={styles.closeButton}
+                onPress={() => setBoardCreateOpen(false)}
+              >
+                <Text style={styles.closeButtonText}>×</Text>
+              </Pressable>
+            </View>
+            <Text style={styles.fieldLabel}>Plantillas rápidas</Text>
+            <View style={styles.taskBoardTemplates}>
+              {taskBoardTemplates.map((template) => (
+                <Pressable
+                  key={template}
+                  accessibilityRole="button"
+                  style={styles.taskBoardTemplateChip}
+                  onPress={() => setBoardName(template)}
+                >
+                  <Text style={styles.taskBoardTemplateText}>{template}</Text>
+                </Pressable>
+              ))}
+            </View>
+            <Text style={styles.fieldLabel}>Nombre</Text>
+            <TextInput
+              autoFocus
+              accessibilityLabel="Nombre del tablero"
+              style={styles.input}
+              placeholder="Ej. Rutina de mañana"
+              value={boardName}
+              maxLength={80}
+              onChangeText={setBoardName}
+            />
+            <Text style={styles.fieldLabel}>Descripción opcional</Text>
+            <TextInput
+              accessibilityLabel="Descripción del tablero"
+              style={[styles.input, styles.multiline]}
+              placeholder="Qué quieres organizar aquí"
+              multiline
+              value={boardDescription}
+              maxLength={240}
+              onChangeText={setBoardDescription}
+            />
+            <View style={styles.modalActions}>
+              <AccessibleButton
+                label="Cancelar"
+                style={styles.secondaryButton}
+                textStyle={styles.secondaryButtonText}
+                onPress={() => setBoardCreateOpen(false)}
+              />
+              <AccessibleButton
+                label="Crear tablero"
+                busy={createBoard.isPending}
+                disabled={!boardName.trim()}
+                style={styles.button}
+                textStyle={styles.buttonText}
+                onPress={() => createBoard.mutate()}
+              />
+            </View>
+          </View>
+        </View>
+      </Modal>
+      <Modal
+        visible={!!boardAssignmentTask}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setBoardAssignmentTask(undefined)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalCard}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>Mover a un tablero</Text>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Cerrar selección de tablero"
+                style={styles.closeButton}
+                onPress={() => setBoardAssignmentTask(undefined)}
+              >
+                <Text style={styles.closeButtonText}>×</Text>
+              </Pressable>
+            </View>
+            <Text style={styles.agendaBoardSubtitle}>
+              {boardAssignmentTask?.title}
+            </Text>
+            <Pressable
+              accessibilityRole="button"
+              style={styles.taskBoardAssignmentOption}
+              disabled={assignBoard.isPending}
+              onPress={() =>
+                boardAssignmentTask &&
+                assignBoard.mutate({
+                  taskId: boardAssignmentTask.id,
+                  boardId: null,
+                })
+              }
+            >
+              <Text style={styles.taskBoardAssignmentText}>Sin tablero</Text>
+            </Pressable>
+            {boards.map((board) => (
+              <Pressable
+                key={board.id}
+                accessibilityRole="button"
+                accessibilityLabel={`Mover a ${board.name}`}
+                accessibilityState={{
+                  selected: boardAssignmentTask?.boardId === board.id,
+                }}
+                style={[
+                  styles.taskBoardAssignmentOption,
+                  boardAssignmentTask?.boardId === board.id &&
+                    styles.taskBoardAssignmentOptionActive,
+                ]}
+                disabled={assignBoard.isPending}
+                onPress={() =>
+                  boardAssignmentTask &&
+                  assignBoard.mutate({
+                    taskId: boardAssignmentTask.id,
+                    boardId: board.id,
+                  })
+                }
+              >
+                <Text style={styles.taskBoardAssignmentText}>{board.name}</Text>
+                <Text style={styles.taskBoardChipCount}>{board.taskCount}</Text>
+              </Pressable>
+            ))}
+          </View>
+        </View>
+      </Modal>
+    </>
   );
 }
 function toDateKey(date: Date) {
@@ -1336,6 +1663,12 @@ const statusLabels: Record<string, string> = {
   Completed: "Completada",
   Postponed: "Aplazada",
 };
+const taskBoardTemplates = [
+  "Rutina diaria",
+  "Rutina semanal",
+  "Limpieza",
+  "Proyecto del hogar",
+];
 const priorityLabels: Record<string, string> = {
   Low: "Baja",
   Normal: "Normal",
@@ -4420,14 +4753,17 @@ function CreateResourceModal({
   time,
   taskSuggestion,
   assignee,
+  taskBoardId,
   reminderMinutes,
   members,
+  taskBoards,
   isSaving,
   onTitle,
   onDate,
   onTime,
   onTaskSuggestion,
   onAssignee,
+  onTaskBoard,
   onReminder,
   onClose,
   onSave,
@@ -4439,14 +4775,17 @@ function CreateResourceModal({
   time: string;
   taskSuggestion: string;
   assignee?: string;
+  taskBoardId?: string;
   reminderMinutes: string;
   members: Member[];
+  taskBoards: TaskBoardDefinition[];
   isSaving: boolean;
   onTitle: (value: string) => void;
   onDate: (value: string) => void;
   onTime: (value: string) => void;
   onTaskSuggestion: (value: string) => void;
   onAssignee: (value?: string) => void;
+  onTaskBoard: (value?: string) => void;
   onReminder: (value: string) => void;
   onClose: () => void;
   onSave: () => void;
@@ -4542,6 +4881,35 @@ function CreateResourceModal({
           )}
           {kind === "tasks" && (
             <>
+              <Text style={styles.fieldLabel}>Tablero</Text>
+              <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: !taskBoardId }}
+                  style={[
+                    styles.memberChip,
+                    !taskBoardId && styles.memberChipActive,
+                  ]}
+                  onPress={() => onTaskBoard(undefined)}
+                >
+                  <Text>Sin tablero</Text>
+                </Pressable>
+                {taskBoards.map((board) => (
+                  <Pressable
+                    key={board.id}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Crear en tablero ${board.name}`}
+                    accessibilityState={{ selected: taskBoardId === board.id }}
+                    style={[
+                      styles.memberChip,
+                      taskBoardId === board.id && styles.memberChipActive,
+                    ]}
+                    onPress={() => onTaskBoard(board.id)}
+                  >
+                    <Text>{board.name}</Text>
+                  </Pressable>
+                ))}
+              </ScrollView>
               <Text style={styles.fieldLabel}>Responsable</Text>
               <ScrollView horizontal showsHorizontalScrollIndicator={false}>
                 <Pressable
@@ -5156,6 +5524,7 @@ function HomeApp({ onLogout }: { onLogout: () => void }) {
   const [taskSuggestion, setTaskSuggestion] = useState("");
   const [scheduledTime, setScheduledTime] = useState("18:00");
   const [assignee, setAssignee] = useState<string>();
+  const [taskBoardId, setTaskBoardId] = useState<string>();
   const [reminderMinutes, setReminderMinutes] = useState("none");
   const [createOpen, setCreateOpen] = useState(false);
   const [showIssues, setShowIssues] = useState(false);
@@ -5229,6 +5598,7 @@ function HomeApp({ onLogout }: { onLogout: () => void }) {
     setShowBudget(false);
     setShowMembers(false);
     setAssignee(undefined);
+    setTaskBoardId(undefined);
   };
   const items = useQuery<any[]>({
     queryKey: [tab, home?.id],
@@ -5244,6 +5614,11 @@ function HomeApp({ onLogout }: { onLogout: () => void }) {
     queryKey: ["agenda-tasks", home?.id],
     enabled: !!home && tab === "events",
     queryFn: () => request(`/api/homes/${home!.id}/tasks`),
+  });
+  const taskBoards = useQuery<TaskBoardDefinition[]>({
+    queryKey: ["task-boards", home?.id],
+    enabled: !!home,
+    queryFn: () => request(`/api/homes/${home!.id}/task-boards`),
   });
   const alertSummary = useQuery<HomeAlerts>({
     queryKey: ["alerts", home?.id],
@@ -5266,6 +5641,7 @@ function HomeApp({ onLogout }: { onLogout: () => void }) {
           priority: "Normal",
           dueAt: scheduled.toISOString(),
           assignedUserId: assignee,
+          boardId: taskBoardId,
           checklist: [],
         },
         events: { title, startsAt: scheduled.toISOString() },
@@ -5323,12 +5699,15 @@ function HomeApp({ onLogout }: { onLogout: () => void }) {
       setTaskSuggestion("");
       setScheduledTime("18:00");
       setAssignee(undefined);
+      setTaskBoardId(undefined);
       setReminderMinutes("none");
       setCreateOpen(false);
       qc.invalidateQueries({ queryKey: [tab, home?.id] });
       qc.invalidateQueries({ queryKey: ["reminders", home?.id] });
-      if (tab === "tasks")
+      if (tab === "tasks") {
         qc.invalidateQueries({ queryKey: ["agenda-tasks", home?.id] });
+        qc.invalidateQueries({ queryKey: ["task-boards", home?.id] });
+      }
       if (tab === "products")
         qc.invalidateQueries({ queryKey: ["alerts", home?.id] });
     },
@@ -5623,6 +6002,7 @@ function HomeApp({ onLogout }: { onLogout: () => void }) {
         <AgendaCalendar
           events={items.data ?? []}
           tasks={agendaTasks.data ?? []}
+          boards={taskBoards.data ?? []}
           members={members.data ?? []}
           homeId={home.id}
           isLoading={items.isLoading || agendaTasks.isLoading}
@@ -5683,20 +6063,24 @@ function HomeApp({ onLogout }: { onLogout: () => void }) {
         time={scheduledTime}
         taskSuggestion={taskSuggestion}
         assignee={assignee}
+        taskBoardId={taskBoardId}
         reminderMinutes={reminderMinutes}
         members={members.data ?? []}
+        taskBoards={taskBoards.data ?? []}
         isSaving={add.isPending}
         onTitle={setTitle}
         onDate={setScheduledDate}
         onTime={setScheduledTime}
         onTaskSuggestion={setTaskSuggestion}
         onAssignee={setAssignee}
+        onTaskBoard={setTaskBoardId}
         onReminder={setReminderMinutes}
         onClose={() => {
           setCreateOpen(false);
           setTitle("");
           setTaskSuggestion("");
           setScheduledTime("18:00");
+          setTaskBoardId(undefined);
         }}
         onSave={() => add.mutate()}
       />
@@ -6059,6 +6443,49 @@ const styles = StyleSheet.create({
   },
   taskMarker: { backgroundColor: "#4C8B6B" },
   agendaBoard: { gap: 14 },
+  taskBoardPickerHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 12,
+  },
+  taskBoardCreateButton: {
+    minHeight: 44,
+    alignItems: "center",
+    justifyContent: "center",
+    paddingHorizontal: 13,
+    borderRadius: 14,
+    backgroundColor: "#E7D7F2",
+  },
+  taskBoardCreateText: { color: "#634978", fontWeight: "900" },
+  taskBoardPicker: { gap: 8, paddingRight: 12 },
+  taskBoardChip: {
+    minHeight: 44,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 7,
+    paddingHorizontal: 13,
+    borderRadius: 15,
+    backgroundColor: "#F5EEF6",
+    borderWidth: 1,
+    borderColor: "#E8DCE9",
+  },
+  taskBoardChipActive: {
+    backgroundColor: "#DCC9E5",
+    borderColor: "#C5A9D2",
+  },
+  taskBoardChipText: { color: "#5E4864", fontWeight: "800" },
+  taskBoardChipCount: {
+    minWidth: 22,
+    textAlign: "center",
+    color: "#755B78",
+    fontSize: 11,
+    fontWeight: "900",
+    paddingVertical: 3,
+    paddingHorizontal: 5,
+    borderRadius: 999,
+    backgroundColor: "rgba(255,255,255,0.65)",
+  },
   agendaBoardIntro: {
     flexDirection: "row",
     alignItems: "center",
@@ -6080,6 +6507,15 @@ const styles = StyleSheet.create({
     borderRadius: 999,
     backgroundColor: "#E7D7F2",
   },
+  taskBoardSummaryActions: { alignItems: "flex-end", gap: 7 },
+  taskBoardDeleteButton: {
+    minHeight: 36,
+    justifyContent: "center",
+    paddingHorizontal: 10,
+    borderRadius: 12,
+    backgroundColor: "#F8E2E9",
+  },
+  taskBoardDeleteText: { color: "#A34F69", fontSize: 12, fontWeight: "900" },
   agendaSectionTitle: {
     color: "#49384F",
     fontSize: 15,
@@ -6184,6 +6620,15 @@ const styles = StyleSheet.create({
   agendaPriorityHigh: { color: "#94612C", backgroundColor: "#F8E8D4" },
   agendaPriorityUrgent: { color: "#A34F69", backgroundColor: "#F8E2E9" },
   agendaTaskDescription: { color: "#7B6D7C", fontSize: 12, lineHeight: 18 },
+  agendaTaskBoardButton: {
+    minHeight: 36,
+    alignSelf: "flex-start",
+    justifyContent: "center",
+    paddingHorizontal: 10,
+    borderRadius: 11,
+    backgroundColor: "#F2EAF4",
+  },
+  agendaTaskBoardText: { color: "#6B5270", fontSize: 11, fontWeight: "800" },
   agendaTaskMetaRow: {
     flexDirection: "row",
     alignItems: "center",
@@ -6219,6 +6664,32 @@ const styles = StyleSheet.create({
     backgroundColor: "#F1E8F4",
   },
   agendaMoveButtonText: { color: "#674F6D", fontSize: 20, fontWeight: "900" },
+  taskBoardTemplates: { flexDirection: "row", flexWrap: "wrap", gap: 7 },
+  taskBoardTemplateChip: {
+    minHeight: 44,
+    justifyContent: "center",
+    paddingHorizontal: 12,
+    borderRadius: 14,
+    backgroundColor: "#F1E8F4",
+  },
+  taskBoardTemplateText: { color: "#654E6B", fontWeight: "800" },
+  taskBoardAssignmentOption: {
+    minHeight: 48,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingHorizontal: 14,
+    borderRadius: 14,
+    backgroundColor: "#F8F3F8",
+    borderWidth: 1,
+    borderColor: "#EADFEB",
+  },
+  taskBoardAssignmentOptionActive: {
+    backgroundColor: "#E7D7F2",
+    borderColor: "#CDB3DF",
+  },
+  taskBoardAssignmentText: { color: "#58465D", fontWeight: "800" },
+  multiline: { minHeight: 92, textAlignVertical: "top" },
   assignees: { flexGrow: 0, marginBottom: 14 },
   memberChip: {
     minHeight: 44,

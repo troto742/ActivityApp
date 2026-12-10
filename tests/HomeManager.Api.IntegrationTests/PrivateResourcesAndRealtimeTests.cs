@@ -13,6 +13,7 @@ public sealed class PrivateResourcesAndRealtimeTests(ApiFixture fixture)
 {
     [Theory]
     [InlineData("tasks")]
+    [InlineData("task-boards")]
     [InlineData("issues")]
     [InlineData("shopping-lists")]
     public async Task SharedCollections_RejectMembersFromAnotherHome(string resource)
@@ -48,6 +49,44 @@ public sealed class PrivateResourcesAndRealtimeTests(ApiFixture fixture)
         var response = await Send(outsider.Token, HttpMethod.Get, $"/api/homes/{homeId}/products/{productId}/batches");
 
         Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task TaskBoards_GroupTasksAndStayInsideTheirHome()
+    {
+        var owner = await Register("board-owner");
+        var outsider = await Register("board-outsider");
+        var homeId = await CreateHome(owner.Token, "Rutinas");
+        var outsiderHomeId = await CreateHome(outsider.Token, "Otro hogar");
+        var boardResponse = await SendJson(owner.Token, HttpMethod.Post, $"/api/homes/{homeId}/task-boards", new
+        {
+            name = "Rutina diaria", description = "Tareas que repetimos en casa"
+        });
+        boardResponse.EnsureSuccessStatusCode();
+        var boardId = (await boardResponse.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        var foreignBoardResponse = await SendJson(outsider.Token, HttpMethod.Post, $"/api/homes/{outsiderHomeId}/task-boards", new
+        {
+            name = "Privado", description = "Otro hogar"
+        });
+        var foreignBoardId = (await foreignBoardResponse.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        var taskResponse = await SendJson(owner.Token, HttpMethod.Post, $"/api/homes/{homeId}/tasks", new
+        {
+            title = "Preparar mochilas", priority = "Normal", checklist = Array.Empty<string>(), boardId
+        });
+        taskResponse.EnsureSuccessStatusCode();
+        var taskId = (await taskResponse.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+
+        var foreignAssignment = await SendJson(owner.Token, HttpMethod.Patch, $"/api/homes/{homeId}/tasks/{taskId}/board", new
+        {
+            boardId = foreignBoardId
+        });
+        Assert.Equal(HttpStatusCode.BadRequest, foreignAssignment.StatusCode);
+        var tasks = await Send(owner.Token, HttpMethod.Get, $"/api/homes/{homeId}/tasks");
+        Assert.Equal(boardId, (await tasks.Content.ReadFromJsonAsync<JsonElement>())[0].GetProperty("boardId").GetGuid());
+
+        (await Send(owner.Token, HttpMethod.Delete, $"/api/homes/{homeId}/task-boards/{boardId}")).EnsureSuccessStatusCode();
+        var afterDelete = await Send(owner.Token, HttpMethod.Get, $"/api/homes/{homeId}/tasks");
+        Assert.Equal(JsonValueKind.Null, (await afterDelete.Content.ReadFromJsonAsync<JsonElement>())[0].GetProperty("boardId").ValueKind);
     }
 
     [Fact]
