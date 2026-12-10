@@ -11,6 +11,7 @@ Este documento recoge los cambios relevantes de Home Manager. Se mantiene siguie
 
 ### Cambiado
 
+- Las plantillas de tableros de Rutina diaria, Rutina semanal, Limpieza y Proyecto del hogar crean cinco tarjetas básicas con pasos sugeridos.
 - Dependencias móviles alineadas con los parches compatibles actuales de Expo SDK 58.
 
 ### Añadido

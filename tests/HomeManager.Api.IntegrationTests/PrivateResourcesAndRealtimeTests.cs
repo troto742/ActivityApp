@@ -60,10 +60,12 @@ public sealed class PrivateResourcesAndRealtimeTests(ApiFixture fixture)
         var outsiderHomeId = await CreateHome(outsider.Token, "Otro hogar");
         var boardResponse = await SendJson(owner.Token, HttpMethod.Post, $"/api/homes/{homeId}/task-boards", new
         {
-            name = "Rutina diaria", description = "Tareas que repetimos en casa"
+            name = "Rutina diaria", description = "Tareas que repetimos en casa", template = "daily"
         });
         boardResponse.EnsureSuccessStatusCode();
-        var boardId = (await boardResponse.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        var createdBoard = await boardResponse.Content.ReadFromJsonAsync<JsonElement>();
+        var boardId = createdBoard.GetProperty("id").GetGuid();
+        Assert.Equal(5, createdBoard.GetProperty("taskCount").GetInt32());
         var foreignBoardResponse = await SendJson(outsider.Token, HttpMethod.Post, $"/api/homes/{outsiderHomeId}/task-boards", new
         {
             name = "Privado", description = "Otro hogar"
@@ -82,11 +84,15 @@ public sealed class PrivateResourcesAndRealtimeTests(ApiFixture fixture)
         });
         Assert.Equal(HttpStatusCode.BadRequest, foreignAssignment.StatusCode);
         var tasks = await Send(owner.Token, HttpMethod.Get, $"/api/homes/{homeId}/tasks");
-        Assert.Equal(boardId, (await tasks.Content.ReadFromJsonAsync<JsonElement>())[0].GetProperty("boardId").GetGuid());
+        var taskItems = (await tasks.Content.ReadFromJsonAsync<JsonElement>()).EnumerateArray().ToArray();
+        Assert.Equal(6, taskItems.Length);
+        Assert.All(taskItems, item => Assert.Equal(boardId, item.GetProperty("boardId").GetGuid()));
+        Assert.Contains(taskItems, item => item.GetProperty("title").GetString() == "Preparar el día siguiente");
 
         (await Send(owner.Token, HttpMethod.Delete, $"/api/homes/{homeId}/task-boards/{boardId}")).EnsureSuccessStatusCode();
         var afterDelete = await Send(owner.Token, HttpMethod.Get, $"/api/homes/{homeId}/tasks");
-        Assert.Equal(JsonValueKind.Null, (await afterDelete.Content.ReadFromJsonAsync<JsonElement>())[0].GetProperty("boardId").ValueKind);
+        Assert.All((await afterDelete.Content.ReadFromJsonAsync<JsonElement>()).EnumerateArray(), item =>
+            Assert.Equal(JsonValueKind.Null, item.GetProperty("boardId").ValueKind));
     }
 
     [Fact]
