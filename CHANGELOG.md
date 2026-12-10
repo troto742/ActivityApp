@@ -11,6 +11,7 @@ Este documento recoge los cambios relevantes de Home Manager. Se mantiene siguie
 
 ### Añadido
 
+- Vista tipo Trello en Agenda con columnas por estado, tarjetas de tarea, progreso de checklist, próximos eventos y movimiento funcional entre columnas.
 - Diseño adaptable de Compras con cada producto en su propia tarjeta, estados visibles, acciones alineadas y dos columnas en pantallas anchas.
 - Categorías desplegables de Jardín, Papelería y Comida para perro en el selector rápido de Compras, con productos habituales listos para añadir.
 - Selector rápido de Compras con verduras, frutas, opciones veganas, carne y pescado, alimentación general y un catálogo completo de limpieza; permite indicar cantidad y unidad, añadir varios seguidos y evita duplicados visibles.
