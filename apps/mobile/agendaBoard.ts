@@ -24,3 +24,13 @@ export function moveAgendaStatus(
   );
   return agendaBoardStatuses[target];
 }
+
+export function filterTasksByBoard<T extends { boardId?: string | null }>(
+  tasks: readonly T[],
+  selectedBoard: string,
+) {
+  if (selectedBoard === "all") return [...tasks];
+  if (selectedBoard === "unassigned")
+    return tasks.filter((task) => !task.boardId);
+  return tasks.filter((task) => task.boardId === selectedBoard);
+}
