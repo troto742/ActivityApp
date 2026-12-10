@@ -653,7 +653,14 @@ function AgendaCalendar({
   const [boardCreateOpen, setBoardCreateOpen] = useState(false);
   const [boardName, setBoardName] = useState("");
   const [boardDescription, setBoardDescription] = useState("");
+  const [boardTemplate, setBoardTemplate] = useState<string>();
   const [boardAssignmentTask, setBoardAssignmentTask] = useState<TaskItem>();
+  const closeBoardCreator = () => {
+    setBoardCreateOpen(false);
+    setBoardName("");
+    setBoardDescription("");
+    setBoardTemplate(undefined);
+  };
   const [month, setMonth] = useState(
     new Date(today.getFullYear(), today.getMonth(), 1),
   );
@@ -723,12 +730,14 @@ function AgendaCalendar({
         body: JSON.stringify({
           name: boardName.trim(),
           description: boardDescription.trim() || null,
+          template: boardTemplate ?? null,
         }),
       }) as Promise<TaskBoardDefinition>,
     onSuccess: (board) => {
       setSelectedTaskBoard(board.id);
       setBoardName("");
       setBoardDescription("");
+      setBoardTemplate(undefined);
       setBoardCreateOpen(false);
       qc.invalidateQueries({ queryKey: ["task-boards", homeId] });
     },
@@ -1237,7 +1246,7 @@ function AgendaCalendar({
         visible={boardCreateOpen}
         transparent
         animationType="fade"
-        onRequestClose={() => setBoardCreateOpen(false)}
+        onRequestClose={closeBoardCreator}
       >
         <View style={styles.modalBackdrop}>
           <View style={styles.modalCard}>
@@ -1250,7 +1259,7 @@ function AgendaCalendar({
                 accessibilityRole="button"
                 accessibilityLabel="Cerrar creación de tablero"
                 style={styles.closeButton}
-                onPress={() => setBoardCreateOpen(false)}
+                onPress={closeBoardCreator}
               >
                 <Text style={styles.closeButtonText}>×</Text>
               </Pressable>
@@ -1259,12 +1268,27 @@ function AgendaCalendar({
             <View style={styles.taskBoardTemplates}>
               {taskBoardTemplates.map((template) => (
                 <Pressable
-                  key={template}
+                  key={template.key}
                   accessibilityRole="button"
-                  style={styles.taskBoardTemplateChip}
-                  onPress={() => setBoardName(template)}
+                  accessibilityLabel={`${template.label}, ${template.cardCount} tarjetas incluidas`}
+                  accessibilityState={{ selected: boardTemplate === template.key }}
+                  style={[
+                    styles.taskBoardTemplateChip,
+                    boardTemplate === template.key &&
+                      styles.taskBoardTemplateChipActive,
+                  ]}
+                  onPress={() => {
+                    setBoardTemplate(template.key);
+                    setBoardName(template.label);
+                    setBoardDescription(template.description);
+                  }}
                 >
-                  <Text style={styles.taskBoardTemplateText}>{template}</Text>
+                  <Text style={styles.taskBoardTemplateText}>
+                    {template.label}
+                  </Text>
+                  <Text style={styles.taskBoardTemplateCount}>
+                    {template.cardCount} tarjetas
+                  </Text>
                 </Pressable>
               ))}
             </View>
@@ -1293,10 +1317,14 @@ function AgendaCalendar({
                 label="Cancelar"
                 style={styles.secondaryButton}
                 textStyle={styles.secondaryButtonText}
-                onPress={() => setBoardCreateOpen(false)}
+                onPress={closeBoardCreator}
               />
               <AccessibleButton
-                label="Crear tablero"
+                label={
+                  boardTemplate
+                    ? `Crear con ${taskBoardTemplates.find((template) => template.key === boardTemplate)?.cardCount ?? 0} tarjetas`
+                    : "Crear tablero vacío"
+                }
                 busy={createBoard.isPending}
                 disabled={!boardName.trim()}
                 style={styles.button}
@@ -1664,10 +1692,30 @@ const statusLabels: Record<string, string> = {
   Postponed: "Aplazada",
 };
 const taskBoardTemplates = [
-  "Rutina diaria",
-  "Rutina semanal",
-  "Limpieza",
-  "Proyecto del hogar",
+  {
+    key: "daily",
+    label: "Rutina diaria",
+    description: "Hábitos básicos para mantener el día organizado.",
+    cardCount: 5,
+  },
+  {
+    key: "weekly",
+    label: "Rutina semanal",
+    description: "Planificación, compra y mantenimiento de cada semana.",
+    cardCount: 5,
+  },
+  {
+    key: "cleaning",
+    label: "Limpieza",
+    description: "Tarjetas por zonas con pasos básicos de limpieza.",
+    cardCount: 5,
+  },
+  {
+    key: "project",
+    label: "Proyecto del hogar",
+    description: "Una estructura sencilla para organizar mejoras en casa.",
+    cardCount: 5,
+  },
 ];
 const priorityLabels: Record<string, string> = {
   Low: "Baja",
@@ -6666,13 +6714,21 @@ const styles = StyleSheet.create({
   agendaMoveButtonText: { color: "#674F6D", fontSize: 20, fontWeight: "900" },
   taskBoardTemplates: { flexDirection: "row", flexWrap: "wrap", gap: 7 },
   taskBoardTemplateChip: {
+    minWidth: 140,
     minHeight: 44,
     justifyContent: "center",
     paddingHorizontal: 12,
     borderRadius: 14,
     backgroundColor: "#F1E8F4",
+    borderWidth: 1,
+    borderColor: "transparent",
+  },
+  taskBoardTemplateChipActive: {
+    backgroundColor: "#DCC9E5",
+    borderColor: "#BD9CCB",
   },
   taskBoardTemplateText: { color: "#654E6B", fontWeight: "800" },
+  taskBoardTemplateCount: { color: "#846D87", fontSize: 11, marginTop: 3 },
   taskBoardAssignmentOption: {
     minHeight: 48,
     flexDirection: "row",
