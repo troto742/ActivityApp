@@ -718,7 +718,38 @@ secured.MapPatch("/homes/{homeId:guid}/tasks/{taskId:guid}/checklist/{itemId:gui
     if (!await IsMember(db, homeId, p.UserId())) return Results.Forbid();var item=await db.TaskChecklistItems.SingleOrDefaultAsync(x=>x.Id==itemId&&x.TaskId==taskId&&x.Task.HomeId==homeId);if(item is null)return Results.NotFound();item.IsCompleted=input.IsCompleted;await db.SaveChangesAsync();return Results.Ok(item);
 });
 MapHomeResource<CalendarEvent, CreateEventRequest>(secured, "/homes/{homeId:guid}/events", db => db.Events, (x, i, u) => { x.Title=i.Title; x.StartsAt=i.StartsAt.ToUniversalTime(); x.EndsAt=i.EndsAt?.ToUniversalTime(); x.IsPrivate=i.IsPrivate; x.CreatedById=u; });
-MapHomeResource<MealPlanEntry, CreateMealRequest>(secured, "/homes/{homeId:guid}/meals", db => db.Meals, (x, i, u) => { x.Title=i.Title; x.MealType=i.MealType; x.PlannedFor=i.PlannedFor; x.RecipeId=i.RecipeId; x.CreatedById=u; });
+secured.MapGet("/homes/{homeId:guid}/meals", async (Guid homeId, ClaimsPrincipal p, AppDbContext db) =>
+{
+    if(!await IsMember(db,homeId,p.UserId()))return Results.Forbid();
+    return Results.Ok(await db.Meals.AsNoTracking().Where(x=>x.HomeId==homeId).OrderBy(x=>x.PlannedFor).ThenBy(x=>x.MealType).Select(x=>new{x.Id,x.Title,x.MealType,x.PlannedFor,x.RecipeId,x.CreatedById,x.CreatedAt}).ToListAsync());
+});
+secured.MapPost("/homes/{homeId:guid}/meals", async (Guid homeId, CreateMealRequest input, ClaimsPrincipal p, AppDbContext db) =>
+{
+    if(!await IsMember(db,homeId,p.UserId()))return Results.Forbid();
+    var title=input.Title?.Trim()??"";var mealType=NormalizeMealType(input.MealType);
+    if(title.Length is < 1 or > 120)return Results.BadRequest(new{message="El nombre de la comida debe tener entre 1 y 120 caracteres."});
+    if(mealType is null)return Results.BadRequest(new{message="El tipo debe ser desayuno, almuerzo, merienda o cena."});
+    if(input.RecipeId is not null&&!await db.Recipes.AnyAsync(x=>x.Id==input.RecipeId&&x.HomeId==homeId))return Results.BadRequest(new{message="La receta no pertenece al hogar."});
+    var meal=await db.Meals.FirstOrDefaultAsync(x=>x.HomeId==homeId&&x.PlannedFor==input.PlannedFor&&
+        (x.MealType==mealType||
+         (mealType=="Breakfast"&&x.MealType=="Desayuno")||
+         (mealType=="Lunch"&&(x.MealType=="Almuerzo"||x.MealType=="Comida"))||
+         (mealType=="Snack"&&x.MealType=="Merienda")||
+         (mealType=="Dinner"&&x.MealType=="Cena")));
+    if(meal is null)
+    {
+        meal=new MealPlanEntry{HomeId=homeId,CreatedById=p.UserId(),Title=title,MealType=mealType,PlannedFor=input.PlannedFor,RecipeId=input.RecipeId};db.Meals.Add(meal);await db.SaveChangesAsync();
+        return Results.Created($"/api/homes/{homeId}/meals/{meal.Id}",new{meal.Id,meal.Title,meal.MealType,meal.PlannedFor,meal.RecipeId,meal.CreatedById,meal.CreatedAt});
+    }
+    meal.Title=title;meal.MealType=mealType;meal.RecipeId=input.RecipeId;await db.SaveChangesAsync();
+    return Results.Ok(new{meal.Id,meal.Title,meal.MealType,meal.PlannedFor,meal.RecipeId,meal.CreatedById,meal.CreatedAt});
+});
+secured.MapDelete("/homes/{homeId:guid}/meals/{mealId:guid}", async (Guid homeId, Guid mealId, ClaimsPrincipal p, AppDbContext db) =>
+{
+    if(!await IsMember(db,homeId,p.UserId()))return Results.Forbid();
+    var meal=await db.Meals.SingleOrDefaultAsync(x=>x.Id==mealId&&x.HomeId==homeId);if(meal is null)return Results.NotFound();
+    db.Meals.Remove(meal);await db.SaveChangesAsync();return Results.NoContent();
+});
 secured.MapGet("/homes/{homeId:guid}/products", async (Guid homeId, ClaimsPrincipal p, AppDbContext db) =>
 {
     if(!await IsMember(db,homeId,p.UserId()))return Results.Forbid();return Results.Ok(await db.Products.AsNoTracking().Where(x=>x.HomeId==homeId).OrderBy(x=>x.Name).Select(x=>new{x.Id,x.HomeId,x.CreatedById,x.CreatedAt,x.Name,x.Quantity,x.Unit,x.MinimumQuantity,x.Location,x.Barcode}).ToListAsync());
@@ -1150,6 +1181,14 @@ static object InvitationDto(HomeInvitation invitation) => new { invitation.Id,in
 static string DocumentPath(string root, SharedDocument document) => Path.Combine(root, document.HomeId.ToString("N"), document.Id.ToString("N"), Path.GetFileName(document.StoredFileName));
 static object ReminderDto(Reminder reminder) => new { reminder.Id,reminder.TargetType,reminder.TargetId,reminder.Title,reminder.ScheduledAt,reminder.SentAt,reminder.DeliveryAttempts,reminder.LastError };
 static object ProductDto(Product product) => new { product.Id,product.HomeId,product.CreatedById,product.CreatedAt,product.Name,product.Quantity,product.Unit,product.MinimumQuantity,product.Location,product.Barcode };
+static string? NormalizeMealType(string? value) => value?.Trim().ToLowerInvariant() switch
+{
+    "breakfast" or "desayuno" => "Breakfast",
+    "lunch" or "almuerzo" or "comida" => "Lunch",
+    "snack" or "merienda" => "Snack",
+    "dinner" or "cena" => "Dinner",
+    _ => null
+};
 static string? NormalizeBarcode(string? value){var barcode=value?.Trim();return string.IsNullOrWhiteSpace(barcode)||barcode.Length>128?null:barcode;}
 static bool IsValidCorrelationId(string? value) => value is { Length: > 0 and <= 64 }
     && value.All(character => char.IsAsciiLetterOrDigit(character) || character is '-' or '_' or '.');

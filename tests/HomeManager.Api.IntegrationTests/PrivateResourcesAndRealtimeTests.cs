@@ -16,6 +16,7 @@ public sealed class PrivateResourcesAndRealtimeTests(ApiFixture fixture)
     [InlineData("task-boards")]
     [InlineData("issues")]
     [InlineData("shopping-lists")]
+    [InlineData("meals")]
     public async Task SharedCollections_RejectMembersFromAnotherHome(string resource)
     {
         var owner = await Register($"{resource}-owner");
@@ -26,6 +27,38 @@ public sealed class PrivateResourcesAndRealtimeTests(ApiFixture fixture)
         var response = await Send(outsider.Token, HttpMethod.Get, $"/api/homes/{protectedHomeId}/{resource}");
 
         Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Meals_UpsertOneEntryPerDateAndSlot_AndCanBeDeleted()
+    {
+        var owner = await Register("meal-owner");
+        var homeId = await CreateHome(owner.Token, "Menú semanal");
+        var plannedFor = new DateOnly(2026, 12, 10);
+
+        var created = await SendJson(owner.Token, HttpMethod.Post, $"/api/homes/{homeId}/meals", new
+        {
+            title = "Tostadas con fruta", mealType = "Desayuno", plannedFor
+        });
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        var mealId = (await created.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+
+        var updated = await SendJson(owner.Token, HttpMethod.Post, $"/api/homes/{homeId}/meals", new
+        {
+            title = "Avena con plátano", mealType = "Breakfast", plannedFor
+        });
+        Assert.Equal(HttpStatusCode.OK, updated.StatusCode);
+
+        var list = await Send(owner.Token, HttpMethod.Get, $"/api/homes/{homeId}/meals");
+        var meals = (await list.Content.ReadFromJsonAsync<JsonElement>()).EnumerateArray().ToArray();
+        Assert.Single(meals);
+        Assert.Equal("Avena con plátano", meals[0].GetProperty("title").GetString());
+        Assert.Equal("Breakfast", meals[0].GetProperty("mealType").GetString());
+
+        var deleted = await Send(owner.Token, HttpMethod.Delete, $"/api/homes/{homeId}/meals/{mealId}");
+        Assert.Equal(HttpStatusCode.NoContent, deleted.StatusCode);
+        var empty = await Send(owner.Token, HttpMethod.Get, $"/api/homes/{homeId}/meals");
+        Assert.Empty((await empty.Content.ReadFromJsonAsync<JsonElement>()).EnumerateArray());
     }
 
     [Fact]
