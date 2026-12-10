@@ -42,6 +42,11 @@ import {
   View,
 } from "react-native";
 import { AccessibleButton } from "./AccessibleButton";
+import {
+  agendaBoardStatuses,
+  moveAgendaStatus,
+  normalizeAgendaStatus,
+} from "./agendaBoard";
 import { createAuthSessionManager } from "./authSession";
 import { confirmDestructiveAction } from "./confirmation";
 import { HomeSwitcher } from "./HomeSwitcher";
@@ -607,13 +612,22 @@ type TaskItem = CalendarItem & {
 function AgendaCalendar({
   events,
   tasks,
+  members,
+  homeId,
   isLoading,
 }: {
   events: CalendarItem[];
-  tasks: CalendarItem[];
+  tasks: TaskItem[];
+  members: Member[];
+  homeId: string;
   isLoading: boolean;
 }) {
+  const qc = useQueryClient();
+  const { width } = useWindowDimensions();
   const today = new Date();
+  const [agendaView, setAgendaView] = useState<"calendar" | "board">(
+    "calendar",
+  );
   const [month, setMonth] = useState(
     new Date(today.getFullYear(), today.getMonth(), 1),
   );
@@ -637,97 +651,398 @@ function AgendaCalendar({
       (current) =>
         new Date(current.getFullYear(), current.getMonth() + amount, 1),
     );
+  const updateAgendaTask = useMutation({
+    mutationFn: async ({
+      taskId,
+      status,
+    }: {
+      taskId: string;
+      status: string;
+    }) => {
+      const pending =
+        status === "Completed"
+          ? ((await request(
+              `/api/homes/${homeId}/reminders`,
+            )) as ReminderItem[])
+          : [];
+      const result = await queueableRequest(
+        homeId,
+        `/api/homes/${homeId}/tasks/${taskId}`,
+        { method: "PATCH", body: JSON.stringify({ status }) },
+      );
+      await Promise.all(
+        pending
+          .filter(
+            (reminder) =>
+              reminder.targetType === "Task" &&
+              reminder.targetId === taskId &&
+              !reminder.sentAt,
+          )
+          .map((reminder) => cancelLocalReminder(reminder.id)),
+      );
+      return result;
+    },
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["agenda-tasks", homeId] });
+      qc.invalidateQueries({ queryKey: ["tasks", homeId] });
+      qc.invalidateQueries({ queryKey: ["reminders", homeId] });
+    },
+    onError: (error) =>
+      Alert.alert("No se pudo mover la tarea", messageFrom(error)),
+  });
+  const boardEvents = events
+    .filter(
+      (event) =>
+        event.startsAt &&
+        new Date(event.startsAt).getTime() >=
+          new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime(),
+    )
+    .sort(
+      (left, right) =>
+        new Date(left.startsAt!).getTime() - new Date(right.startsAt!).getTime(),
+    )
+    .slice(0, 8);
+  const columnWidth = Math.min(300, Math.max(252, (width - 72) / 4));
   if (isLoading) return <ActivityIndicator />;
   return (
     <ScrollView contentContainerStyle={styles.calendarScroll}>
-      <View style={styles.monthHeader}>
-        <Pressable onPress={() => moveMonth(-1)} style={styles.monthButton}>
-          <Text style={styles.monthButtonText}>‹</Text>
-        </Pressable>
-        <Text style={styles.monthTitle}>
-          {month.toLocaleDateString("es-ES", {
-            month: "long",
-            year: "numeric",
-          })}
-        </Text>
-        <Pressable onPress={() => moveMonth(1)} style={styles.monthButton}>
-          <Text style={styles.monthButtonText}>›</Text>
-        </Pressable>
-      </View>
-      <View style={styles.weekRow}>
-        {["L", "M", "X", "J", "V", "S", "D"].map((day) => (
-          <Text key={day} style={styles.weekDay}>
-            {day}
-          </Text>
+      <View style={styles.agendaViewSelector}>
+        {(
+          [
+            ["calendar", "Calendario"],
+            ["board", "Tablero"],
+          ] as const
+        ).map(([value, label]) => (
+          <Pressable
+            key={value}
+            accessibilityRole="tab"
+            accessibilityLabel={`Vista ${label}`}
+            accessibilityState={{ selected: agendaView === value }}
+            style={[
+              styles.agendaViewButton,
+              agendaView === value && styles.agendaViewButtonActive,
+            ]}
+            onPress={() => setAgendaView(value)}
+          >
+            <Text
+              style={[
+                styles.agendaViewButtonText,
+                agendaView === value && styles.agendaViewButtonTextActive,
+              ]}
+            >
+              {label}
+            </Text>
+          </Pressable>
         ))}
       </View>
-      <View style={styles.calendarGrid}>
-        {cells.map((date) => {
-          const key = toDateKey(date);
-          const dayEntries = entries.filter(
-            (x) => toDateKey(new Date(x.date!)) === key,
-          );
-          const inMonth = date.getMonth() === month.getMonth();
-          return (
+      {agendaView === "calendar" ? (
+        <>
+          <View style={styles.monthHeader}>
             <Pressable
-              key={key}
-              style={[styles.dayCell, key === selected && styles.selectedDay]}
-              onPress={() => setSelected(key)}
+              accessibilityRole="button"
+              accessibilityLabel="Mes anterior"
+              onPress={() => moveMonth(-1)}
+              style={styles.monthButton}
             >
-              <Text
-                style={[
-                  styles.dayNumber,
-                  !inMonth && styles.outsideDay,
-                  key === toDateKey(today) && styles.today,
-                ]}
-              >
-                {date.getDate()}
-              </Text>
-              <View style={styles.dots}>
-                {dayEntries.slice(0, 3).map((entry) => (
-                  <View
-                    key={`${entry.kind}-${entry.id}`}
-                    style={[
-                      styles.dot,
-                      entry.kind === "Tarea" && styles.taskDot,
-                    ]}
-                  />
-                ))}
-              </View>
+              <Text style={styles.monthButtonText}>‹</Text>
             </Pressable>
-          );
-        })}
-      </View>
-      <Text style={styles.selectedTitle}>
-        {new Date(`${selected}T12:00:00`).toLocaleDateString("es-ES", {
-          weekday: "long",
-          day: "numeric",
-          month: "long",
-        })}
-      </Text>
-      {selectedEntries.length ? (
-        selectedEntries.map((entry) => (
-          <View key={`${entry.kind}-${entry.id}`} style={styles.agendaEntry}>
-            <View
-              style={[
-                styles.entryMarker,
-                entry.kind === "Tarea" && styles.taskMarker,
-              ]}
-            />
-            <View>
-              <Text style={styles.cardTitle}>{entry.title}</Text>
+            <Text style={styles.monthTitle}>
+              {month.toLocaleDateString("es-ES", {
+                month: "long",
+                year: "numeric",
+              })}
+            </Text>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Mes siguiente"
+              onPress={() => moveMonth(1)}
+              style={styles.monthButton}
+            >
+              <Text style={styles.monthButtonText}>›</Text>
+            </Pressable>
+          </View>
+          <View style={styles.weekRow}>
+            {["L", "M", "X", "J", "V", "S", "D"].map((day) => (
+              <Text key={day} style={styles.weekDay}>
+                {day}
+              </Text>
+            ))}
+          </View>
+          <View style={styles.calendarGrid}>
+            {cells.map((date) => {
+              const key = toDateKey(date);
+              const dayEntries = entries.filter(
+                (x) => toDateKey(new Date(x.date!)) === key,
+              );
+              const inMonth = date.getMonth() === month.getMonth();
+              return (
+                <Pressable
+                  key={key}
+                  accessibilityRole="button"
+                  accessibilityLabel={`${date.toLocaleDateString("es-ES")}, ${dayEntries.length} elementos`}
+                  accessibilityState={{ selected: key === selected }}
+                  style={[
+                    styles.dayCell,
+                    key === selected && styles.selectedDay,
+                  ]}
+                  onPress={() => setSelected(key)}
+                >
+                  <Text
+                    style={[
+                      styles.dayNumber,
+                      !inMonth && styles.outsideDay,
+                      key === toDateKey(today) && styles.today,
+                    ]}
+                  >
+                    {date.getDate()}
+                  </Text>
+                  <View style={styles.dots}>
+                    {dayEntries.slice(0, 3).map((entry) => (
+                      <View
+                        key={`${entry.kind}-${entry.id}`}
+                        style={[
+                          styles.dot,
+                          entry.kind === "Tarea" && styles.taskDot,
+                        ]}
+                      />
+                    ))}
+                  </View>
+                </Pressable>
+              );
+            })}
+          </View>
+          <Text style={styles.selectedTitle}>
+            {new Date(`${selected}T12:00:00`).toLocaleDateString("es-ES", {
+              weekday: "long",
+              day: "numeric",
+              month: "long",
+            })}
+          </Text>
+          {selectedEntries.length ? (
+            selectedEntries.map((entry) => (
+              <View
+                key={`${entry.kind}-${entry.id}`}
+                style={styles.agendaEntry}
+              >
+                <View
+                  style={[
+                    styles.entryMarker,
+                    entry.kind === "Tarea" && styles.taskMarker,
+                  ]}
+                />
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.cardTitle}>{entry.title}</Text>
+                  <Text style={styles.agendaEntryMeta}>
+                    {entry.kind}
+                    {entry.status
+                      ? ` · ${statusLabels[entry.status] ?? entry.status}`
+                      : ""}
+                  </Text>
+                </View>
+              </View>
+            ))
+          ) : (
+            <View style={styles.empty}>
               <Text style={styles.muted}>
-                {entry.kind}
-                {entry.status ? ` · ${entry.status}` : ""}
+                No hay eventos ni tareas para este día.
               </Text>
             </View>
-          </View>
-        ))
+          )}
+        </>
       ) : (
-        <View style={styles.empty}>
-          <Text style={styles.muted}>
-            No hay eventos ni tareas para este día.
-          </Text>
+        <View style={styles.agendaBoard}>
+          <View style={styles.agendaBoardIntro}>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.agendaBoardTitle}>Tablero del hogar</Text>
+              <Text style={styles.agendaBoardSubtitle}>
+                Mueve cada tarjeta según avance el trabajo.
+              </Text>
+            </View>
+            <Text style={styles.agendaBoardTotal}>{tasks.length} tareas</Text>
+          </View>
+          <Text style={styles.agendaSectionTitle}>Próximos eventos</Text>
+          {boardEvents.length ? (
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.agendaEventStrip}
+            >
+              {boardEvents.map((event) => (
+                <View key={event.id} style={styles.agendaEventCard}>
+                  <Text style={styles.agendaEventDate}>
+                    {new Date(event.startsAt!).toLocaleDateString("es-ES", {
+                      day: "numeric",
+                      month: "short",
+                    })}
+                  </Text>
+                  <Text style={styles.agendaEventTitle}>{event.title}</Text>
+                  <Text style={styles.agendaEventTime}>
+                    {new Date(event.startsAt!).toLocaleTimeString("es-ES", {
+                      hour: "2-digit",
+                      minute: "2-digit",
+                    })}
+                  </Text>
+                </View>
+              ))}
+            </ScrollView>
+          ) : (
+            <Text style={styles.agendaBoardEmpty}>No hay próximos eventos.</Text>
+          )}
+          <Text style={styles.agendaSectionTitle}>Tareas por estado</Text>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator
+            contentContainerStyle={styles.agendaColumns}
+          >
+            {agendaBoardStatuses.map((status, statusIndex) => {
+              const columnTasks = tasks
+                .filter((task) => normalizeAgendaStatus(task.status) === status)
+                .sort((left, right) => {
+                  if (!left.dueAt) return 1;
+                  if (!right.dueAt) return -1;
+                  return (
+                    new Date(left.dueAt).getTime() -
+                    new Date(right.dueAt).getTime()
+                  );
+                });
+              return (
+                <View
+                  key={status}
+                  style={[
+                    styles.agendaColumn,
+                    { width: columnWidth },
+                    status === "Pending" && styles.agendaColumnPending,
+                    status === "InProgress" && styles.agendaColumnInProgress,
+                    status === "Postponed" && styles.agendaColumnPostponed,
+                    status === "Completed" && styles.agendaColumnCompleted,
+                  ]}
+                >
+                  <View style={styles.agendaColumnHeader}>
+                    <Text style={styles.agendaColumnTitle}>
+                      {statusLabels[status]}
+                    </Text>
+                    <Text style={styles.agendaColumnCount}>
+                      {columnTasks.length}
+                    </Text>
+                  </View>
+                  {columnTasks.length ? (
+                    columnTasks.map((task) => {
+                      const member = members.find(
+                        (candidate) =>
+                          candidate.userId === task.assignedUserId,
+                      );
+                      const completedSteps =
+                        task.checklist?.filter((item) => item.isCompleted)
+                          .length ?? 0;
+                      const totalSteps = task.checklist?.length ?? 0;
+                      return (
+                        <View key={task.id} style={styles.agendaTaskCard}>
+                          <View style={styles.agendaTaskTopRow}>
+                            <Text style={styles.agendaTaskTitle}>
+                              {task.title}
+                            </Text>
+                            <Text
+                              style={[
+                                styles.agendaPriority,
+                                task.priority === "High" &&
+                                  styles.agendaPriorityHigh,
+                                task.priority === "Urgent" &&
+                                  styles.agendaPriorityUrgent,
+                              ]}
+                            >
+                              {priorityLabels[task.priority] ?? task.priority}
+                            </Text>
+                          </View>
+                          {task.description ? (
+                            <Text
+                              style={styles.agendaTaskDescription}
+                              numberOfLines={2}
+                            >
+                              {task.description}
+                            </Text>
+                          ) : null}
+                          <View style={styles.agendaTaskMetaRow}>
+                            <Text style={styles.agendaTaskMeta}>
+                              {member?.name ?? "Sin asignar"}
+                            </Text>
+                            <Text style={styles.agendaTaskMeta}>
+                              {task.dueAt
+                                ? new Date(task.dueAt).toLocaleDateString(
+                                    "es-ES",
+                                    { day: "numeric", month: "short" },
+                                  )
+                                : "Sin fecha"}
+                            </Text>
+                          </View>
+                          {totalSteps > 0 && (
+                            <View style={styles.agendaChecklistSummary}>
+                              <View style={styles.agendaChecklistTrack}>
+                                <View
+                                  style={[
+                                    styles.agendaChecklistProgress,
+                                    {
+                                      width: `${(completedSteps / totalSteps) * 100}%`,
+                                    },
+                                  ]}
+                                />
+                              </View>
+                              <Text style={styles.agendaChecklistText}>
+                                {completedSteps}/{totalSteps}
+                              </Text>
+                            </View>
+                          )}
+                          <View style={styles.agendaMoveRow}>
+                            <Pressable
+                              accessibilityRole="button"
+                              accessibilityLabel={`Mover ${task.title} a la columna anterior`}
+                              disabled={
+                                statusIndex === 0 || updateAgendaTask.isPending
+                              }
+                              style={[
+                                styles.agendaMoveButton,
+                                statusIndex === 0 && styles.disabledButton,
+                              ]}
+                              onPress={() =>
+                                updateAgendaTask.mutate({
+                                  taskId: task.id,
+                                  status: moveAgendaStatus(status, -1),
+                                })
+                              }
+                            >
+                              <Text style={styles.agendaMoveButtonText}>←</Text>
+                            </Pressable>
+                            <Pressable
+                              accessibilityRole="button"
+                              accessibilityLabel={`Mover ${task.title} a la columna siguiente`}
+                              disabled={
+                                statusIndex === agendaBoardStatuses.length - 1 ||
+                                updateAgendaTask.isPending
+                              }
+                              style={[
+                                styles.agendaMoveButton,
+                                statusIndex === agendaBoardStatuses.length - 1 &&
+                                  styles.disabledButton,
+                              ]}
+                              onPress={() =>
+                                updateAgendaTask.mutate({
+                                  taskId: task.id,
+                                  status: moveAgendaStatus(status, 1),
+                                })
+                              }
+                            >
+                              <Text style={styles.agendaMoveButtonText}>→</Text>
+                            </Pressable>
+                          </View>
+                        </View>
+                      );
+                    })
+                  ) : (
+                    <Text style={styles.agendaColumnEmpty}>Sin tareas</Text>
+                  )}
+                </View>
+              );
+            })}
+          </ScrollView>
         </View>
       )}
     </ScrollView>
@@ -4925,7 +5240,7 @@ function HomeApp({ onLogout }: { onLogout: () => void }) {
     enabled: !!home,
     queryFn: () => request(`/api/homes/${home!.id}/members`),
   });
-  const agendaTasks = useQuery<CalendarItem[]>({
+  const agendaTasks = useQuery<TaskItem[]>({
     queryKey: ["agenda-tasks", home?.id],
     enabled: !!home && tab === "events",
     queryFn: () => request(`/api/homes/${home!.id}/tasks`),
@@ -5308,6 +5623,8 @@ function HomeApp({ onLogout }: { onLogout: () => void }) {
         <AgendaCalendar
           events={items.data ?? []}
           tasks={agendaTasks.data ?? []}
+          members={members.data ?? []}
+          homeId={home.id}
           isLoading={items.isLoading || agendaTasks.isLoading}
         />
       ) : tab === "tasks" ? (
@@ -5636,6 +5953,32 @@ const styles = StyleSheet.create({
   },
   emptyTitle: { fontSize: 18, fontWeight: "800", color: "#49384F" },
   calendarScroll: { paddingBottom: 40 },
+  agendaViewSelector: {
+    flexDirection: "row",
+    alignSelf: "center",
+    gap: 5,
+    padding: 5,
+    marginBottom: 16,
+    borderRadius: 18,
+    backgroundColor: "#F1E8F4",
+  },
+  agendaViewButton: {
+    minHeight: 44,
+    minWidth: 118,
+    alignItems: "center",
+    justifyContent: "center",
+    paddingHorizontal: 16,
+    borderRadius: 14,
+  },
+  agendaViewButtonActive: {
+    backgroundColor: "#FFFDFE",
+    shadowColor: "#6E5274",
+    shadowOpacity: 0.1,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 2 },
+  },
+  agendaViewButtonText: { color: "#7A687D", fontWeight: "700" },
+  agendaViewButtonTextActive: { color: "#624B69", fontWeight: "900" },
   monthHeader: {
     flexDirection: "row",
     alignItems: "center",
@@ -5707,6 +6050,7 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: "#ECEAE3",
   },
+  agendaEntryMeta: { color: "#837486", marginTop: 4 },
   entryMarker: {
     width: 5,
     height: 38,
@@ -5714,6 +6058,167 @@ const styles = StyleSheet.create({
     backgroundColor: "#E4A85B",
   },
   taskMarker: { backgroundColor: "#4C8B6B" },
+  agendaBoard: { gap: 14 },
+  agendaBoardIntro: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+    padding: 18,
+    borderRadius: 20,
+    backgroundColor: "#F6EAF4",
+    borderWidth: 1,
+    borderColor: "#E8D8E8",
+  },
+  agendaBoardTitle: { color: "#49384F", fontSize: 20, fontWeight: "900" },
+  agendaBoardSubtitle: { color: "#7C687D", marginTop: 4, lineHeight: 19 },
+  agendaBoardTotal: {
+    color: "#704E74",
+    fontSize: 12,
+    fontWeight: "900",
+    paddingHorizontal: 11,
+    paddingVertical: 7,
+    borderRadius: 999,
+    backgroundColor: "#E7D7F2",
+  },
+  agendaSectionTitle: {
+    color: "#49384F",
+    fontSize: 15,
+    fontWeight: "900",
+    marginTop: 2,
+  },
+  agendaEventStrip: { gap: 9, paddingRight: 12 },
+  agendaEventCard: {
+    width: 180,
+    minHeight: 104,
+    justifyContent: "space-between",
+    padding: 13,
+    borderRadius: 17,
+    backgroundColor: "#FFF4E8",
+    borderWidth: 1,
+    borderColor: "#F0DDC7",
+  },
+  agendaEventDate: {
+    color: "#A06F46",
+    fontSize: 11,
+    fontWeight: "900",
+    textTransform: "uppercase",
+  },
+  agendaEventTitle: { color: "#563F36", fontSize: 15, fontWeight: "800" },
+  agendaEventTime: { color: "#8C7568", fontSize: 12, fontWeight: "700" },
+  agendaBoardEmpty: {
+    color: "#897789",
+    padding: 14,
+    borderRadius: 14,
+    backgroundColor: "#FAF6FA",
+  },
+  agendaColumns: { alignItems: "flex-start", gap: 12, paddingBottom: 8 },
+  agendaColumn: {
+    minHeight: 300,
+    gap: 10,
+    padding: 11,
+    borderRadius: 19,
+    borderWidth: 1,
+    borderColor: "#E9DFE9",
+  },
+  agendaColumnPending: { backgroundColor: "#FBF3E9" },
+  agendaColumnInProgress: { backgroundColor: "#F1E9F6" },
+  agendaColumnPostponed: { backgroundColor: "#F9ECEF" },
+  agendaColumnCompleted: { backgroundColor: "#EAF3ED" },
+  agendaColumnHeader: {
+    minHeight: 38,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 8,
+    paddingHorizontal: 3,
+  },
+  agendaColumnTitle: { color: "#59495D", fontSize: 14, fontWeight: "900" },
+  agendaColumnCount: {
+    minWidth: 27,
+    textAlign: "center",
+    color: "#705D73",
+    fontSize: 12,
+    fontWeight: "900",
+    paddingVertical: 5,
+    borderRadius: 999,
+    backgroundColor: "rgba(255,255,255,0.72)",
+  },
+  agendaColumnEmpty: {
+    color: "#907F90",
+    textAlign: "center",
+    paddingVertical: 34,
+  },
+  agendaTaskCard: {
+    gap: 10,
+    padding: 13,
+    borderRadius: 15,
+    backgroundColor: "#FFFDFE",
+    borderWidth: 1,
+    borderColor: "#E9DFE9",
+    shadowColor: "#4D3D51",
+    shadowOpacity: 0.06,
+    shadowRadius: 7,
+    shadowOffset: { width: 0, height: 3 },
+  },
+  agendaTaskTopRow: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    gap: 7,
+  },
+  agendaTaskTitle: {
+    flex: 1,
+    color: "#49384F",
+    fontSize: 15,
+    fontWeight: "900",
+    lineHeight: 20,
+  },
+  agendaPriority: {
+    color: "#6F6570",
+    fontSize: 10,
+    fontWeight: "900",
+    paddingHorizontal: 7,
+    paddingVertical: 4,
+    borderRadius: 999,
+    backgroundColor: "#F0EDF0",
+  },
+  agendaPriorityHigh: { color: "#94612C", backgroundColor: "#F8E8D4" },
+  agendaPriorityUrgent: { color: "#A34F69", backgroundColor: "#F8E2E9" },
+  agendaTaskDescription: { color: "#7B6D7C", fontSize: 12, lineHeight: 18 },
+  agendaTaskMetaRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 8,
+  },
+  agendaTaskMeta: { color: "#817481", fontSize: 11, fontWeight: "700" },
+  agendaChecklistSummary: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+  },
+  agendaChecklistTrack: {
+    flex: 1,
+    height: 6,
+    overflow: "hidden",
+    borderRadius: 999,
+    backgroundColor: "#EEE7EF",
+  },
+  agendaChecklistProgress: {
+    height: "100%",
+    borderRadius: 999,
+    backgroundColor: "#8DB79D",
+  },
+  agendaChecklistText: { color: "#786A79", fontSize: 11, fontWeight: "800" },
+  agendaMoveRow: { flexDirection: "row", gap: 8 },
+  agendaMoveButton: {
+    flex: 1,
+    minHeight: 44,
+    alignItems: "center",
+    justifyContent: "center",
+    borderRadius: 12,
+    backgroundColor: "#F1E8F4",
+  },
+  agendaMoveButtonText: { color: "#674F6D", fontSize: 20, fontWeight: "900" },
   assignees: { flexGrow: 0, marginBottom: 14 },
   memberChip: {
     minHeight: 44,

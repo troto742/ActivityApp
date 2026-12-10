@@ -54,7 +54,9 @@
           "image": "./assets/home-manager-mark.png",
           "imageWidth": 220
         }
-      ]
+      ],
+      "expo-secure-store",
+      "expo-status-bar"
     ],
     "extra": {
       "eas": {
