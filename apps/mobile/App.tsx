@@ -56,6 +56,13 @@ import {
   getInvitationToken,
   getPasswordResetToken,
 } from "./invitationLink";
+import {
+  mealSlots,
+  mealWeekDates,
+  normalizeMealType,
+  shiftMealDate,
+  type MealSlotType,
+} from "./mealPlanner";
 import { createOfflineQueue } from "./offlineQueue";
 import {
   hasShoppingItem,
@@ -1408,6 +1415,300 @@ function toDateKey(date: Date) {
   const month = String(date.getMonth() + 1).padStart(2, "0");
   const day = String(date.getDate()).padStart(2, "0");
   return `${year}-${month}-${day}`;
+}
+
+type MealItem = {
+  id: string;
+  title: string;
+  mealType: string;
+  plannedFor: string;
+  recipeId?: string | null;
+};
+
+function MealPlanner({
+  meals,
+  homeId,
+  isLoading,
+}: {
+  meals: MealItem[];
+  homeId: string;
+  isLoading: boolean;
+}) {
+  const qc = useQueryClient();
+  const { width } = useWindowDimensions();
+  const [view, setView] = useState<"day" | "week">("day");
+  const [anchorDate, setAnchorDate] = useState(toDateKey(new Date()));
+  const [editor, setEditor] = useState<{
+    date: string;
+    type: MealSlotType;
+    entry?: MealItem;
+  }>();
+  const [mealTitle, setMealTitle] = useState("");
+  const dates = view === "day" ? [anchorDate] : mealWeekDates(anchorDate);
+  const refresh = () => qc.invalidateQueries({ queryKey: ["meals", homeId] });
+  const saveMeal = useMutation({
+    mutationFn: () =>
+      queueableRequest(homeId, `/api/homes/${homeId}/meals`, {
+        method: "POST",
+        body: JSON.stringify({
+          title: mealTitle.trim(),
+          mealType: editor?.type,
+          plannedFor: editor?.date,
+          recipeId: editor?.entry?.recipeId ?? null,
+        }),
+      }),
+    onSuccess: () => {
+      setEditor(undefined);
+      setMealTitle("");
+      refresh();
+    },
+    onError: (error) =>
+      Alert.alert("No se pudo guardar la comida", messageFrom(error)),
+  });
+  const removeMeal = useMutation({
+    mutationFn: (mealId: string) =>
+      queueableRequest(homeId, `/api/homes/${homeId}/meals/${mealId}`, {
+        method: "DELETE",
+      }),
+    onSuccess: () => {
+      setEditor(undefined);
+      setMealTitle("");
+      refresh();
+    },
+    onError: (error) =>
+      Alert.alert("No se pudo borrar la comida", messageFrom(error)),
+  });
+  const mealAt = (date: string, type: MealSlotType) =>
+    meals.find(
+      (meal) =>
+        meal.plannedFor === date && normalizeMealType(meal.mealType) === type,
+    );
+  const openSlot = (date: string, type: MealSlotType) => {
+    const entry = mealAt(date, type);
+    setEditor({ date, type, entry });
+    setMealTitle(entry?.title ?? "");
+  };
+  const movePeriod = (direction: -1 | 1) =>
+    setAnchorDate((current) =>
+      shiftMealDate(current, direction * (view === "day" ? 1 : 7)),
+    );
+  const slotStyle = (type: MealSlotType) =>
+    type === "Breakfast"
+      ? styles.mealSlotBreakfast
+      : type === "Lunch"
+        ? styles.mealSlotLunch
+        : type === "Snack"
+          ? styles.mealSlotSnack
+          : styles.mealSlotDinner;
+  const renderSlot = (date: string, type: MealSlotType, label: string) => {
+    const entry = mealAt(date, type);
+    return (
+      <Pressable
+        key={`${date}-${type}`}
+        accessibilityRole="button"
+        accessibilityLabel={`${label} del ${new Date(`${date}T12:00:00`).toLocaleDateString("es-ES")}: ${entry?.title ?? "sin planificar"}`}
+        style={[
+          styles.mealSlotCard,
+          slotStyle(type),
+          view === "day" && width >= 720 && styles.mealSlotCardWide,
+        ]}
+        onPress={() => openSlot(date, type)}
+      >
+        <View style={styles.mealSlotHeader}>
+          <Text style={styles.mealSlotLabel}>{label}</Text>
+          <Text style={styles.mealSlotAction}>{entry ? "Editar" : "＋ Añadir"}</Text>
+        </View>
+        <Text
+          style={[styles.mealSlotTitle, !entry && styles.mealSlotPlaceholder]}
+          numberOfLines={2}
+        >
+          {entry?.title ?? `Planificar ${label.toLocaleLowerCase("es-ES")}`}
+        </Text>
+      </Pressable>
+    );
+  };
+  if (isLoading) return <ActivityIndicator />;
+  const periodLabel =
+    view === "day"
+      ? new Date(`${anchorDate}T12:00:00`).toLocaleDateString("es-ES", {
+          weekday: "long",
+          day: "numeric",
+          month: "long",
+        })
+      : `${new Date(`${dates[0]}T12:00:00`).toLocaleDateString("es-ES", { day: "numeric", month: "short" })} – ${new Date(`${dates[6]}T12:00:00`).toLocaleDateString("es-ES", { day: "numeric", month: "short" })}`;
+  return (
+    <>
+      <ScrollView contentContainerStyle={styles.mealPlannerScroll}>
+        <View style={styles.agendaViewSelector}>
+          {(
+            [
+              ["day", "Día"],
+              ["week", "Semana"],
+            ] as const
+          ).map(([value, label]) => (
+            <Pressable
+              key={value}
+              accessibilityRole="tab"
+              accessibilityState={{ selected: view === value }}
+              style={[
+                styles.agendaViewButton,
+                view === value && styles.agendaViewButtonActive,
+              ]}
+              onPress={() => setView(value)}
+            >
+              <Text
+                style={[
+                  styles.agendaViewButtonText,
+                  view === value && styles.agendaViewButtonTextActive,
+                ]}
+              >
+                {label}
+              </Text>
+            </Pressable>
+          ))}
+        </View>
+        <View style={styles.mealPeriodHeader}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={view === "day" ? "Día anterior" : "Semana anterior"}
+            style={styles.monthButton}
+            onPress={() => movePeriod(-1)}
+          >
+            <Text style={styles.monthButtonText}>‹</Text>
+          </Pressable>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.mealPeriodTitle}>{periodLabel}</Text>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Volver a hoy"
+              onPress={() => setAnchorDate(toDateKey(new Date()))}
+            >
+              <Text style={styles.mealTodayLink}>Hoy</Text>
+            </Pressable>
+          </View>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={view === "day" ? "Día siguiente" : "Semana siguiente"}
+            style={styles.monthButton}
+            onPress={() => movePeriod(1)}
+          >
+            <Text style={styles.monthButtonText}>›</Text>
+          </Pressable>
+        </View>
+        {view === "day" ? (
+          <View style={styles.mealDailyGrid}>
+            {mealSlots.map((slot) =>
+              renderSlot(anchorDate, slot.type, slot.label),
+            )}
+          </View>
+        ) : (
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator
+            contentContainerStyle={styles.mealWeekGrid}
+          >
+            {dates.map((date) => (
+              <View
+                key={date}
+                style={[
+                  styles.mealDayColumn,
+                  date === toDateKey(new Date()) && styles.mealDayColumnToday,
+                ]}
+              >
+                <Text style={styles.mealDayName}>
+                  {new Date(`${date}T12:00:00`).toLocaleDateString("es-ES", {
+                    weekday: "short",
+                  })}
+                </Text>
+                <Text style={styles.mealDayDate}>
+                  {new Date(`${date}T12:00:00`).toLocaleDateString("es-ES", {
+                    day: "numeric",
+                    month: "short",
+                  })}
+                </Text>
+                {mealSlots.map((slot) =>
+                  renderSlot(date, slot.type, slot.label),
+                )}
+              </View>
+            ))}
+          </ScrollView>
+        )}
+      </ScrollView>
+      <Modal
+        visible={!!editor}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setEditor(undefined)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalCard}>
+            <View style={styles.modalHeader}>
+              <View>
+                <Text style={styles.eyebrow}>MENÚ</Text>
+                <Text style={styles.modalTitle}>
+                  {mealSlots.find((slot) => slot.type === editor?.type)?.label}
+                </Text>
+              </View>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Cerrar planificación de comida"
+                style={styles.closeButton}
+                onPress={() => setEditor(undefined)}
+              >
+                <Text style={styles.closeButtonText}>×</Text>
+              </Pressable>
+            </View>
+            <Text style={styles.mealEditorDate}>
+              {editor
+                ? new Date(`${editor.date}T12:00:00`).toLocaleDateString(
+                    "es-ES",
+                    { weekday: "long", day: "numeric", month: "long" },
+                  )
+                : ""}
+            </Text>
+            <Text style={styles.fieldLabel}>Plato o comida</Text>
+            <TextInput
+              autoFocus
+              accessibilityLabel="Nombre del plato o comida"
+              style={styles.input}
+              placeholder="Ej. Tostadas con fruta"
+              value={mealTitle}
+              maxLength={120}
+              onChangeText={setMealTitle}
+            />
+            <View style={styles.modalActions}>
+              {editor?.entry ? (
+                <AccessibleButton
+                  label="Eliminar"
+                  busy={removeMeal.isPending}
+                  style={styles.mealDeleteButton}
+                  textStyle={styles.dangerButtonText}
+                  onPress={() =>
+                    editor.entry && removeMeal.mutate(editor.entry.id)
+                  }
+                />
+              ) : (
+                <AccessibleButton
+                  label="Cancelar"
+                  style={styles.secondaryButton}
+                  textStyle={styles.secondaryButtonText}
+                  onPress={() => setEditor(undefined)}
+                />
+              )}
+              <AccessibleButton
+                label="Guardar"
+                busy={saveMeal.isPending}
+                disabled={!mealTitle.trim()}
+                style={styles.button}
+                textStyle={styles.buttonText}
+                onPress={() => saveMeal.mutate()}
+              />
+            </View>
+          </View>
+        </View>
+      </Modal>
+    </>
+  );
 }
 
 function TaskBoard({
@@ -6037,15 +6338,17 @@ function HomeApp({ onLogout }: { onLogout: () => void }) {
           </Pressable>
         ))}
       </View>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={createLabels[tab]}
-        style={styles.createButton}
-        onPress={() => setCreateOpen(true)}
-      >
-        <Text style={styles.createButtonPlus}>＋</Text>
-        <Text style={styles.createButtonText}>{createLabels[tab]}</Text>
-      </Pressable>
+      {tab !== "meals" && (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={createLabels[tab]}
+          style={styles.createButton}
+          onPress={() => setCreateOpen(true)}
+        >
+          <Text style={styles.createButtonPlus}>＋</Text>
+          <Text style={styles.createButtonText}>{createLabels[tab]}</Text>
+        </Pressable>
+      )}
       {tab === "events" ? (
         <AgendaCalendar
           events={items.data ?? []}
@@ -6061,6 +6364,12 @@ function HomeApp({ onLogout }: { onLogout: () => void }) {
           members={members.data ?? []}
           homeId={home.id}
           isLoading={items.isLoading || members.isLoading}
+        />
+      ) : tab === "meals" ? (
+        <MealPlanner
+          meals={items.data ?? []}
+          homeId={home.id}
+          isLoading={items.isLoading}
         />
       ) : tab === "products" ? (
         <InventoryBoard
@@ -6411,6 +6720,102 @@ const styles = StyleSheet.create({
   },
   agendaViewButtonText: { color: "#7A687D", fontWeight: "700" },
   agendaViewButtonTextActive: { color: "#624B69", fontWeight: "900" },
+  mealPlannerScroll: { gap: 4, paddingBottom: 40 },
+  mealPeriodHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 14,
+    marginBottom: 18,
+  },
+  mealPeriodTitle: {
+    color: "#49384F",
+    fontSize: 20,
+    fontWeight: "900",
+    textAlign: "center",
+    textTransform: "capitalize",
+  },
+  mealTodayLink: {
+    color: "#8665A7",
+    fontWeight: "800",
+    textAlign: "center",
+    marginTop: 4,
+  },
+  mealDailyGrid: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: 12,
+  },
+  mealWeekGrid: { gap: 12, paddingBottom: 8, paddingRight: 4 },
+  mealDayColumn: {
+    width: 220,
+    gap: 9,
+    borderRadius: 22,
+    padding: 12,
+    backgroundColor: "#F8F1F7",
+    borderWidth: 1,
+    borderColor: "#EADFEB",
+  },
+  mealDayColumnToday: {
+    backgroundColor: "#F2E6F5",
+    borderColor: "#CDB3DF",
+  },
+  mealDayName: {
+    color: "#8665A7",
+    fontSize: 13,
+    fontWeight: "900",
+    textAlign: "center",
+    textTransform: "uppercase",
+  },
+  mealDayDate: {
+    color: "#49384F",
+    fontSize: 17,
+    fontWeight: "800",
+    textAlign: "center",
+    marginBottom: 3,
+  },
+  mealSlotCard: {
+    width: "100%",
+    minHeight: 116,
+    borderRadius: 20,
+    padding: 16,
+    borderWidth: 1,
+    borderColor: "rgba(111, 78, 115, .10)",
+    justifyContent: "space-between",
+  },
+  mealSlotCardWide: { width: "48.8%", flexGrow: 1 },
+  mealSlotBreakfast: { backgroundColor: "#F8E3ED" },
+  mealSlotLunch: { backgroundColor: "#E7DDF2" },
+  mealSlotSnack: { backgroundColor: "#F8E6D7" },
+  mealSlotDinner: { backgroundColor: "#DDEBE5" },
+  mealSlotHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 8,
+  },
+  mealSlotLabel: { color: "#654E6B", fontSize: 13, fontWeight: "900" },
+  mealSlotAction: { color: "#8665A7", fontSize: 12, fontWeight: "800" },
+  mealSlotTitle: {
+    color: "#49384F",
+    fontSize: 17,
+    fontWeight: "800",
+    lineHeight: 23,
+    marginTop: 12,
+  },
+  mealSlotPlaceholder: { color: "#907F91", fontWeight: "600" },
+  mealEditorDate: {
+    color: "#866F88",
+    fontWeight: "700",
+    marginBottom: 4,
+    textTransform: "capitalize",
+  },
+  mealDeleteButton: {
+    paddingHorizontal: 18,
+    paddingVertical: 13,
+    borderRadius: 14,
+    alignItems: "center",
+    backgroundColor: "#A3523F",
+  },
   monthHeader: {
     flexDirection: "row",
     alignItems: "center",

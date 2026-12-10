@@ -16,6 +16,7 @@ Este documento recoge los cambios relevantes de Home Manager. Se mantiene siguie
 
 ### Añadido
 
+- Planificador de menú con vistas diaria y semanal, navegación por fechas y espacios editables para desayuno, almuerzo, merienda y cena.
 - Tableros de tareas específicos por hogar, con plantillas de rutina, creación personalizada, filtrado, asignación de tareas y borrado sin perder las tareas.
 - Vista tipo Trello en Agenda con columnas por estado, tarjetas de tarea, progreso de checklist, próximos eventos y movimiento funcional entre columnas.
 - Diseño adaptable de Compras con cada producto en su propia tarjeta, estados visibles, acciones alineadas y dos columnas en pantallas anchas.
