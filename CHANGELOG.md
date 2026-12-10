@@ -9,6 +9,10 @@ Este documento recoge los cambios relevantes de Home Manager. Se mantiene siguie
 - Los productos de una lista de compra se pueden editar antes de recibirlos, incluyendo nombre, cantidad y unidad.
 - La confirmación para borrar productos y listas de compra ahora ejecuta la acción correctamente en web y mantiene el diálogo nativo en Android e iOS.
 
+### Cambiado
+
+- Dependencias móviles alineadas con los parches compatibles actuales de Expo SDK 58.
+
 ### Añadido
 
 - Vista tipo Trello en Agenda con columnas por estado, tarjetas de tarea, progreso de checklist, próximos eventos y movimiento funcional entre columnas.
