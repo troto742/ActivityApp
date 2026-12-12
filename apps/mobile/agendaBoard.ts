@@ -34,3 +34,12 @@ export function filterTasksByBoard<T extends { boardId?: string | null }>(
     return tasks.filter((task) => !task.boardId);
   return tasks.filter((task) => task.boardId === selectedBoard);
 }
+
+export function groupTasksByStatus<T extends { status?: string }>(
+  tasks: readonly T[],
+) {
+  return agendaBoardStatuses.map((status) => ({
+    status,
+    tasks: tasks.filter((task) => normalizeAgendaStatus(task.status) === status),
+  }));
+}

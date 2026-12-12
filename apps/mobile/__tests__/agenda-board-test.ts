@@ -1,5 +1,6 @@
 import {
   filterTasksByBoard,
+  groupTasksByStatus,
   moveAgendaStatus,
   normalizeAgendaStatus,
 } from "../agendaBoard";
@@ -29,5 +30,27 @@ describe("tablero de agenda", () => {
     expect(filterTasksByBoard(tasks, "routine")).toEqual([tasks[0]]);
     expect(filterTasksByBoard(tasks, "unassigned")).toEqual([tasks[2]]);
     expect(filterTasksByBoard(tasks, "all")).toHaveLength(3);
+  });
+
+  test("separa las tareas en las cuatro listas de estado", () => {
+    const tasks = [
+      { id: "one", status: "Pending" },
+      { id: "two", status: "InProgress" },
+      { id: "three", status: "Completed" },
+      { id: "four", status: "Unknown" },
+    ];
+
+    const lists = groupTasksByStatus(tasks);
+
+    expect(lists.map((list) => list.status)).toEqual([
+      "Pending",
+      "InProgress",
+      "Postponed",
+      "Completed",
+    ]);
+    expect(lists[0].tasks).toEqual([tasks[0], tasks[3]]);
+    expect(lists[1].tasks).toEqual([tasks[1]]);
+    expect(lists[2].tasks).toEqual([]);
+    expect(lists[3].tasks).toEqual([tasks[2]]);
   });
 });
