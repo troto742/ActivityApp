@@ -45,6 +45,7 @@ import { AccessibleButton } from "./AccessibleButton";
 import {
   agendaBoardStatuses,
   filterTasksByBoard,
+  groupTasksByStatus,
   moveAgendaStatus,
   normalizeAgendaStatus,
 } from "./agendaBoard";
@@ -1725,6 +1726,7 @@ function TaskBoard({
   isLoading: boolean;
 }) {
   const qc = useQueryClient();
+  const { height } = useWindowDimensions();
   const [checklistDrafts, setChecklistDrafts] = useState<
     Record<string, string>
   >({});
@@ -1796,133 +1798,153 @@ function TaskBoard({
     },
   });
   if (isLoading) return <ActivityIndicator />;
-  if (!tasks.length)
-    return (
-      <View style={styles.empty}>
-        <Text style={styles.cardTitle}>Todo al día</Text>
-        <Text style={styles.muted}>
-          Añade una tarea y asígnala a alguien del hogar.
-        </Text>
-      </View>
-    );
   const activeDraft = checklistTask
     ? (checklistDrafts[checklistTask] ?? "")
     : "";
+  const renderTask = (task: TaskItem) => {
+    const completed = task.status === "Completed";
+    const member = members.find((x) => x.userId === task.assignedUserId);
+    return (
+      <View
+        key={task.id}
+        style={[
+          styles.card,
+          styles.taskListCard,
+          completed && styles.completedCard,
+        ]}
+      >
+        <View style={styles.taskHeader}>
+          <Pressable
+            accessibilityRole="checkbox"
+            accessibilityLabel={`Completar tarea ${task.title}`}
+            accessibilityState={{ checked: completed }}
+            style={[styles.checkButton, completed && styles.checkButtonDone]}
+            onPress={() =>
+              updateTask.mutate({
+                taskId: task.id,
+                status: completed ? "Pending" : "Completed",
+              })
+            }
+          >
+            <Text style={styles.checkText}>{completed ? "✓" : ""}</Text>
+          </Pressable>
+          <View style={{ flex: 1 }}>
+            <Text
+              style={[styles.cardTitle, completed && styles.completedText]}
+            >
+              {task.title}
+            </Text>
+            <Text style={styles.taskListMeta}>
+              {member?.name ?? "Sin asignar"} ·{" "}
+              {task.dueAt
+                ? new Date(task.dueAt).toLocaleDateString("es-ES")
+                : "Sin fecha"}{" "}
+              · {priorityLabels[task.priority] ?? task.priority}
+            </Text>
+          </View>
+        </View>
+        {[...(task.checklist ?? [])]
+          .sort((a, b) => a.position - b.position)
+          .map((item) => (
+            <Pressable
+              key={item.id}
+              accessibilityRole="checkbox"
+              accessibilityLabel={item.title}
+              accessibilityState={{ checked: item.isCompleted }}
+              style={styles.checklistRow}
+              onPress={() =>
+                toggleItem.mutate({
+                  taskId: task.id,
+                  itemId: item.id,
+                  isCompleted: !item.isCompleted,
+                })
+              }
+            >
+              <View
+                style={[
+                  styles.smallCheck,
+                  item.isCompleted && styles.smallCheckDone,
+                ]}
+              >
+                <Text style={styles.smallCheckText}>
+                  {item.isCompleted ? "✓" : ""}
+                </Text>
+              </View>
+              <Text
+                style={[
+                  styles.checklistText,
+                  item.isCompleted && styles.completedText,
+                ]}
+              >
+                {item.title}
+              </Text>
+            </Pressable>
+          ))}
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`Añadir paso a ${task.title}`}
+          style={styles.addStepButton}
+          onPress={() => setChecklistTask(task.id)}
+        >
+          <Text style={styles.addStepButtonText}>＋ Añadir paso</Text>
+        </Pressable>
+        <View style={styles.statusRow}>
+          {(["Pending", "InProgress", "Postponed"] as const).map((status) => (
+            <Pressable
+              key={status}
+              accessibilityRole="radio"
+              accessibilityLabel={`Mover a ${statusLabels[status]}`}
+              accessibilityState={{ selected: task.status === status }}
+              style={[
+                styles.statusChip,
+                task.status === status && styles.statusChipActive,
+              ]}
+              onPress={() => updateTask.mutate({ taskId: task.id, status })}
+            >
+              <Text style={styles.statusText}>{statusLabels[status]}</Text>
+            </Pressable>
+          ))}
+        </View>
+      </View>
+    );
+  };
   return (
     <>
-      <ScrollView contentContainerStyle={{ gap: 12, paddingBottom: 40 }}>
-        {tasks.map((task) => {
-          const completed = task.status === "Completed";
-          const member = members.find((x) => x.userId === task.assignedUserId);
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator
+        contentContainerStyle={styles.taskListsScroll}
+      >
+        {groupTasksByStatus(tasks).map(({ status, tasks: listTasks }) => {
           return (
             <View
-              key={task.id}
-              style={[styles.card, completed && styles.completedCard]}
+              key={status}
+              style={[
+                styles.taskListColumn,
+                status === "Pending" && styles.agendaColumnPending,
+                status === "InProgress" && styles.agendaColumnInProgress,
+                status === "Postponed" && styles.agendaColumnPostponed,
+                status === "Completed" && styles.agendaColumnCompleted,
+              ]}
             >
-              <View style={styles.taskHeader}>
-                <Pressable
-                  accessibilityRole="checkbox"
-                  accessibilityLabel={`Completar tarea ${task.title}`}
-                  accessibilityState={{ checked: completed }}
-                  style={[
-                    styles.checkButton,
-                    completed && styles.checkButtonDone,
-                  ]}
-                  onPress={() =>
-                    updateTask.mutate({
-                      taskId: task.id,
-                      status: completed ? "Pending" : "Completed",
-                    })
-                  }
-                >
-                  <Text style={styles.checkText}>{completed ? "✓" : ""}</Text>
-                </Pressable>
-                <View style={{ flex: 1 }}>
-                  <Text
-                    style={[
-                      styles.cardTitle,
-                      completed && styles.completedText,
-                    ]}
-                  >
-                    {task.title}
-                  </Text>
-                  <Text style={styles.muted}>
-                    {member?.name ?? "Sin asignar"} ·{" "}
-                    {task.dueAt
-                      ? new Date(task.dueAt).toLocaleDateString("es-ES")
-                      : "Sin fecha"}{" "}
-                    · {priorityLabels[task.priority] ?? task.priority}
-                  </Text>
-                </View>
+              <View style={styles.taskListHeader}>
+                <Text style={styles.taskListTitle}>{statusLabels[status]}</Text>
+                <Text style={styles.taskListCount}>{listTasks.length}</Text>
               </View>
-              {task.checklist
-                ?.sort((a, b) => a.position - b.position)
-                .map((item) => (
-                  <Pressable
-                    key={item.id}
-                    accessibilityRole="checkbox"
-                    accessibilityLabel={item.title}
-                    accessibilityState={{ checked: item.isCompleted }}
-                    style={styles.checklistRow}
-                    onPress={() =>
-                      toggleItem.mutate({
-                        taskId: task.id,
-                        itemId: item.id,
-                        isCompleted: !item.isCompleted,
-                      })
-                    }
-                  >
-                    <View
-                      style={[
-                        styles.smallCheck,
-                        item.isCompleted && styles.smallCheckDone,
-                      ]}
-                    >
-                      <Text style={styles.smallCheckText}>
-                        {item.isCompleted ? "✓" : ""}
-                      </Text>
-                    </View>
-                    <Text
-                      style={[
-                        styles.checklistText,
-                        item.isCompleted && styles.completedText,
-                      ]}
-                    >
-                      {item.title}
-                    </Text>
-                  </Pressable>
-                ))}
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={`Añadir paso a ${task.title}`}
-                style={styles.addStepButton}
-                onPress={() => setChecklistTask(task.id)}
+              <ScrollView
+                nestedScrollEnabled
+                showsVerticalScrollIndicator={false}
+                style={{ maxHeight: Math.max(320, height - 390) }}
+                contentContainerStyle={styles.taskListItems}
               >
-                <Text style={styles.addStepButtonText}>＋ Añadir paso</Text>
-              </Pressable>
-              <View style={styles.statusRow}>
-                {(["Pending", "InProgress", "Postponed"] as const).map(
-                  (status) => (
-                    <Pressable
-                      key={status}
-                      accessibilityRole="radio"
-                      accessibilityLabel={statusLabels[status]}
-                      accessibilityState={{ selected: task.status === status }}
-                      style={[
-                        styles.statusChip,
-                        task.status === status && styles.statusChipActive,
-                      ]}
-                      onPress={() =>
-                        updateTask.mutate({ taskId: task.id, status })
-                      }
-                    >
-                      <Text style={styles.statusText}>
-                        {statusLabels[status]}
-                      </Text>
-                    </Pressable>
-                  ),
+                {listTasks.length ? (
+                  listTasks.map(renderTask)
+                ) : (
+                  <Text style={styles.taskListEmpty}>
+                    No hay tareas en esta lista.
+                  </Text>
                 )}
-              </View>
+              </ScrollView>
             </View>
           );
         })}
@@ -7165,6 +7187,46 @@ const styles = StyleSheet.create({
   },
   memberChipActive: { backgroundColor: "#CBE5D5" },
   taskHeader: { flexDirection: "row", alignItems: "center", gap: 12 },
+  taskListsScroll: { gap: 12, paddingBottom: 40, paddingRight: 4 },
+  taskListColumn: {
+    width: 320,
+    minHeight: 220,
+    alignSelf: "flex-start",
+    gap: 12,
+    padding: 12,
+    borderRadius: 22,
+    borderWidth: 1,
+    borderColor: "#E7DDE8",
+  },
+  taskListHeader: {
+    minHeight: 44,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingHorizontal: 4,
+  },
+  taskListTitle: { color: "#49384F", fontSize: 17, fontWeight: "900" },
+  taskListCount: {
+    minWidth: 30,
+    paddingHorizontal: 8,
+    paddingVertical: 5,
+    borderRadius: 999,
+    overflow: "hidden",
+    backgroundColor: "#FFFDFE",
+    color: "#735B79",
+    fontSize: 12,
+    fontWeight: "900",
+    textAlign: "center",
+  },
+  taskListCard: { padding: 14 },
+  taskListItems: { gap: 12, paddingBottom: 4 },
+  taskListMeta: { color: "#837486", fontSize: 12, marginTop: 5 },
+  taskListEmpty: {
+    color: "#8B7A8D",
+    textAlign: "center",
+    paddingHorizontal: 16,
+    paddingVertical: 28,
+  },
   checkButton: {
     width: 44,
     height: 44,
