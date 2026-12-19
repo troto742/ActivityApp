@@ -6240,7 +6240,12 @@ function HomeApp({ onLogout }: { onLogout: () => void }) {
   const reminderCount =
     reminderSummary.data?.filter((reminder) => !reminder.sentAt).length ?? 0;
   return (
-    <SafeAreaView style={[styles.page, wideLayout && styles.pageWide]}>
+    <SafeAreaView
+      style={[
+        styles.page,
+        wideLayout ? styles.pageWide : styles.pageMobile,
+      ]}
+    >
       <View style={[styles.header, compactHeader && styles.headerCompact]}>
         <View pointerEvents="none" style={styles.headerGlow} />
         <View style={styles.headerTopRow}>
@@ -6337,7 +6342,11 @@ function HomeApp({ onLogout }: { onLogout: () => void }) {
             <Text style={styles.panelHeading}>Todo lo demás, a un toque</Text>
           </View>
         </View>
-        <View style={styles.secondaryAccess}>
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.secondaryAccess}
+        >
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="Abrir presupuesto"
@@ -6402,9 +6411,10 @@ function HomeApp({ onLogout }: { onLogout: () => void }) {
           <Text style={styles.secondaryAccessIcon}>○</Text>
           <Text style={styles.secondaryAccessText}>Cuenta</Text>
         </Pressable>
-        </View>
+        </ScrollView>
       </View>
-      <View style={styles.primaryNavigationPanel}>
+      {wideLayout ? (
+        <View style={styles.primaryNavigationPanel}>
         <Text style={styles.navigationLabel}>ORGANIZA TU HOGAR</Text>
         <View style={styles.tabs} accessibilityRole="tablist">
         {(
@@ -6445,7 +6455,20 @@ function HomeApp({ onLogout }: { onLogout: () => void }) {
             <Text style={styles.createButtonText}>{createLabels[tab]}</Text>
           </Pressable>
         )}
-      </View>
+        </View>
+      ) : (
+        tab !== "meals" && (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={createLabels[tab]}
+            style={[styles.createButton, styles.mobileCreateButton]}
+            onPress={() => setCreateOpen(true)}
+          >
+            <Text style={styles.createButtonPlus}>＋</Text>
+            <Text style={styles.createButtonText}>{createLabels[tab]}</Text>
+          </Pressable>
+        )
+      )}
       <View style={styles.workspacePanel}>
         {tab === "events" ? (
         <AgendaCalendar
@@ -6511,6 +6534,43 @@ function HomeApp({ onLogout }: { onLogout: () => void }) {
         </ScrollView>
         )}
       </View>
+      {!wideLayout && (
+        <View style={styles.mobileTabBar} accessibilityRole="tablist">
+          {(
+            ["tasks", "events", "meals", "products", "shopping-lists"] as Kind[]
+          ).map((x) => (
+            <Pressable
+              key={x}
+              accessibilityRole="tab"
+              accessibilityLabel={labels[x]}
+              accessibilityState={{ selected: tab === x }}
+              style={[
+                styles.mobileTab,
+                tab === x && styles.mobileTabActive,
+              ]}
+              onPress={() => setTab(x)}
+            >
+              <Text
+                style={[
+                  styles.mobileTabIcon,
+                  tab === x && styles.mobileTabIconActive,
+                ]}
+              >
+                {tabIcons[x]}
+              </Text>
+              <Text
+                style={[
+                  styles.mobileTabText,
+                  tab === x && styles.mobileTabTextActive,
+                ]}
+                numberOfLines={1}
+              >
+                {labels[x]}
+              </Text>
+            </Pressable>
+          ))}
+        </View>
+      )}
       <CreateResourceModal
         visible={createOpen}
         kind={tab}
@@ -6660,6 +6720,7 @@ export default function App() {
 const styles = StyleSheet.create({
   page: { flex: 1, backgroundColor: "#F8F2F8", padding: 20 },
   pageWide: { width: "100%", maxWidth: 1180, alignSelf: "center" },
+  pageMobile: { padding: 12, paddingBottom: 88 },
   authPage: {
     flex: 1,
     overflow: "hidden",
@@ -6922,6 +6983,40 @@ const styles = StyleSheet.create({
     borderColor: "#EADFEB",
     padding: 16,
   },
+  mobileCreateButton: { marginBottom: 12, borderRadius: 16 },
+  mobileTabBar: {
+    position: "absolute",
+    left: 10,
+    right: 10,
+    bottom: 8,
+    minHeight: 68,
+    flexDirection: "row",
+    alignItems: "center",
+    padding: 6,
+    borderRadius: 22,
+    backgroundColor: "#FFFDFE",
+    borderWidth: 1,
+    borderColor: "#E2D5E5",
+    shadowColor: "#5F4668",
+    shadowOffset: { width: 0, height: -4 },
+    shadowOpacity: 0.13,
+    shadowRadius: 16,
+    elevation: 10,
+    zIndex: 30,
+  },
+  mobileTab: {
+    flex: 1,
+    minHeight: 54,
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 2,
+    borderRadius: 16,
+  },
+  mobileTabActive: { backgroundColor: "#EADBF3" },
+  mobileTabIcon: { color: "#9A879D", fontSize: 17, fontWeight: "900" },
+  mobileTabIconActive: { color: "#76518D" },
+  mobileTabText: { color: "#817284", fontSize: 10, fontWeight: "700" },
+  mobileTabTextActive: { color: "#604668", fontWeight: "900" },
   composer: { flexDirection: "row", gap: 10, marginBottom: 12 },
   card: {
     backgroundColor: "#FFFDFE",
@@ -8168,14 +8263,13 @@ const styles = StyleSheet.create({
   expiryActionText: { fontWeight: "800", color: "#A3523F" },
   secondaryAccess: {
     flexDirection: "row",
-    flexWrap: "wrap",
     gap: 8,
     marginBottom: 0,
+    paddingRight: 4,
   },
   secondaryAccessButton: {
     minHeight: 44,
-    minWidth: 112,
-    flexGrow: 1,
+    width: 152,
     flexDirection: "row",
     justifyContent: "flex-start",
     alignItems: "center",

@@ -13,6 +13,7 @@ Este documento recoge los cambios relevantes de Home Manager. Se mantiene siguie
 ### Cambiado
 
 - Renovación visual general con acceso en formato de bienvenida, cabecera pastel con mayor jerarquía, accesos rápidos agrupados, navegación principal con iconos y una zona de trabajo diferenciada y adaptable.
+- Navegación móvil persistente en la parte inferior, accesos rápidos en una sola fila desplazable y acción contextual visible para cambiar de sección sin recorrer toda la página.
 - La sección Tareas se organiza en listas horizontales de Pendientes, En proceso, Aplazadas y Completadas, con contadores y movimiento mediante los controles de cada tarjeta.
 - Las plantillas de tableros de Rutina diaria, Rutina semanal, Limpieza y Proyecto del hogar crean cinco tarjetas básicas con pasos sugeridos.
 - Dependencias móviles alineadas con los parches compatibles actuales de Expo SDK 58.
