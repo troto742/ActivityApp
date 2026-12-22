@@ -20,8 +20,10 @@ test("una persona crea su cuenta y hogar y puede volver a entrar", async ({
   await page.getByRole("button", { name: "Crear hogar", exact: true }).click();
 
   await expect(page.getByRole("heading", { name: homeName })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Cerrar sesión" })).toBeVisible();
-  await page.getByRole("button", { name: "Cerrar sesión" }).click();
+  const logoutButton = page.getByRole("button", { name: "Cerrar sesión" });
+  await expect(logoutButton).toBeVisible();
+  await logoutButton.focus();
+  await page.keyboard.press("Enter");
 
   await expect(page.getByRole("heading", { name: "Home Manager" })).toBeVisible();
   await page.getByLabel("Correo electrónico", { exact: true }).fill(email);
