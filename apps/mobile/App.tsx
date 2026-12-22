@@ -6248,7 +6248,12 @@ function HomeApp({ onLogout }: { onLogout: () => void }) {
     >
       <View style={[styles.header, compactHeader && styles.headerCompact]}>
         <View pointerEvents="none" style={styles.headerGlow} />
-        <View style={styles.headerTopRow}>
+        <View
+          style={[
+            styles.headerTopRow,
+            !wideLayout && styles.headerTopRowMobile,
+          ]}
+        >
           <View style={styles.headerIdentity}>
             <Text style={styles.eyebrow}>MI HOGAR</Text>
             <Text style={styles.brand} accessibilityRole="header">
@@ -6289,7 +6294,10 @@ function HomeApp({ onLogout }: { onLogout: () => void }) {
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="Cerrar sesión"
-            style={styles.logoutButton}
+            style={[
+              styles.logoutButton,
+              !wideLayout && styles.logoutButtonMobile,
+            ]}
             onPress={async () => {
               const refreshToken = await sessionStorage.get("refreshToken");
               try {
@@ -6856,11 +6864,13 @@ const styles = StyleSheet.create({
   },
   headerCompact: { padding: 16 },
   headerTopRow: {
+    width: "100%",
     flexDirection: "row",
     alignItems: "flex-start",
     justifyContent: "space-between",
     gap: 12,
   },
+  headerTopRowMobile: { flexWrap: "wrap" },
   headerIdentity: { flex: 1, minWidth: 0 },
   brand: { fontSize: 29, fontWeight: "800", color: "#49384F" },
   subtitle: { fontSize: 17, color: "#7D6E82", marginBottom: 14 },
@@ -6883,12 +6893,15 @@ const styles = StyleSheet.create({
   realtimeStatus: { color: "#7D6E82", fontSize: 12 },
   offlineQueueStatus: { color: "#A36B54", fontSize: 12, marginTop: 4 },
   logoutButton: {
+    flexShrink: 0,
+    zIndex: 2,
     minHeight: 40,
     justifyContent: "center",
     paddingHorizontal: 13,
     borderRadius: 14,
     backgroundColor: "#FAEDF3",
   },
+  logoutButtonMobile: { minWidth: 72, alignItems: "center" },
   logoutText: { color: "#8D5A78", fontWeight: "800" },
   headerActionButton: {
     minHeight: 42,
