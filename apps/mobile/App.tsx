@@ -45,7 +45,6 @@ import { AccessibleButton } from "./AccessibleButton";
 import {
   agendaBoardStatuses,
   filterTasksByBoard,
-  groupTasksByStatus,
   moveAgendaStatus,
   normalizeAgendaStatus,
 } from "./agendaBoard";
@@ -1477,18 +1476,45 @@ type MealItem = {
   recipeId?: string | null;
 };
 
+type RecipeIngredientItem = {
+  id?: string;
+  productId?: string | null;
+  name: string;
+  quantity: number;
+  unit: string;
+};
+
+type RecipeItem = {
+  id: string;
+  name: string;
+  description?: string | null;
+  servings: number;
+  preparationMinutes: number;
+  ingredients: RecipeIngredientItem[];
+};
+
+type RecipeIngredientDraft = {
+  key: string;
+  name: string;
+  quantity: string;
+  unit: string;
+};
+
 function MealPlanner({
   meals,
+  recipes,
   homeId,
   isLoading,
 }: {
   meals: MealItem[];
+  recipes: RecipeItem[];
   homeId: string;
   isLoading: boolean;
 }) {
   const qc = useQueryClient();
   const { width } = useWindowDimensions();
   const [view, setView] = useState<"day" | "week">("day");
+  const [section, setSection] = useState<"planner" | "recipes">("planner");
   const [anchorDate, setAnchorDate] = useState(toDateKey(new Date()));
   const [editor, setEditor] = useState<{
     date: string;
@@ -1496,23 +1522,32 @@ function MealPlanner({
     entry?: MealItem;
   }>();
   const [mealTitle, setMealTitle] = useState("");
+  const [selectedRecipeId, setSelectedRecipeId] = useState<string>();
+  const [recipeEditor, setRecipeEditor] = useState<RecipeItem | "new">();
+  const [recipeName, setRecipeName] = useState("");
+  const [recipeDescription, setRecipeDescription] = useState("");
+  const [recipeServings, setRecipeServings] = useState("2");
+  const [recipeMinutes, setRecipeMinutes] = useState("30");
+  const [recipeIngredients, setRecipeIngredients] = useState<RecipeIngredientDraft[]>([]);
   const dates = view === "day" ? [anchorDate] : mealWeekDates(anchorDate);
-  const refresh = () => qc.invalidateQueries({ queryKey: ["meals", homeId] });
+  const refreshMeals = () => qc.invalidateQueries({ queryKey: ["meals", homeId] });
+  const refreshRecipes = () => qc.invalidateQueries({ queryKey: ["recipes", homeId] });
   const saveMeal = useMutation({
     mutationFn: () =>
-      queueableRequest(homeId, `/api/homes/${homeId}/meals`, {
-        method: "POST",
+      queueableRequest(homeId, `/api/homes/${homeId}/meals${editor?.entry ? `/${editor.entry.id}` : ""}`, {
+        method: editor?.entry ? "PATCH" : "POST",
         body: JSON.stringify({
           title: mealTitle.trim(),
           mealType: editor?.type,
           plannedFor: editor?.date,
-          recipeId: editor?.entry?.recipeId ?? null,
+          recipeId: selectedRecipeId ?? null,
         }),
       }),
     onSuccess: () => {
       setEditor(undefined);
       setMealTitle("");
-      refresh();
+      setSelectedRecipeId(undefined);
+      refreshMeals();
     },
     onError: (error) =>
       Alert.alert("No se pudo guardar la comida", messageFrom(error)),
@@ -1525,21 +1560,80 @@ function MealPlanner({
     onSuccess: () => {
       setEditor(undefined);
       setMealTitle("");
-      refresh();
+      setSelectedRecipeId(undefined);
+      refreshMeals();
     },
     onError: (error) =>
       Alert.alert("No se pudo borrar la comida", messageFrom(error)),
   });
-  const mealAt = (date: string, type: MealSlotType) =>
-    meals.find(
+  const mealsAt = (date: string, type: MealSlotType) =>
+    meals.filter(
       (meal) =>
         meal.plannedFor === date && normalizeMealType(meal.mealType) === type,
     );
-  const openSlot = (date: string, type: MealSlotType) => {
-    const entry = mealAt(date, type);
+  const openSlot = (date: string, type: MealSlotType, entry?: MealItem) => {
     setEditor({ date, type, entry });
     setMealTitle(entry?.title ?? "");
+    setSelectedRecipeId(entry?.recipeId ?? undefined);
   };
+  const chooseRecipe = (recipe?: RecipeItem) => {
+    setSelectedRecipeId(recipe?.id);
+    if (recipe) setMealTitle(recipe.name);
+  };
+  const emptyIngredient = (): RecipeIngredientDraft => ({
+    key: `${Date.now()}-${Math.random()}`,
+    name: "",
+    quantity: "1",
+    unit: "unidad",
+  });
+  const openRecipe = (recipe?: RecipeItem) => {
+    setRecipeEditor(recipe ?? "new");
+    setRecipeName(recipe?.name ?? "");
+    setRecipeDescription(recipe?.description ?? "");
+    setRecipeServings(String(recipe?.servings ?? 2));
+    setRecipeMinutes(String(recipe?.preparationMinutes ?? 30));
+    setRecipeIngredients(
+      recipe?.ingredients.length
+        ? recipe.ingredients.map((ingredient) => ({
+            key: ingredient.id ?? `${Date.now()}-${Math.random()}`,
+            name: ingredient.name,
+            quantity: String(ingredient.quantity),
+            unit: ingredient.unit,
+          }))
+        : [emptyIngredient()],
+    );
+  };
+  const closeRecipe = () => setRecipeEditor(undefined);
+  const validIngredients = recipeIngredients.filter(
+    (ingredient) => ingredient.name.trim() && Number(ingredient.quantity) > 0 && ingredient.unit.trim(),
+  );
+  const saveRecipe = useMutation({
+    mutationFn: () => {
+      const current = recipeEditor === "new" ? undefined : recipeEditor;
+      return queueableRequest(homeId, `/api/homes/${homeId}/recipes${current ? `/${current.id}` : ""}`, {
+        method: current ? "PATCH" : "POST",
+        body: JSON.stringify({
+          name: recipeName.trim(),
+          description: recipeDescription.trim() || null,
+          servings: Number(recipeServings),
+          preparationMinutes: Number(recipeMinutes),
+          ingredients: validIngredients.map((ingredient) => ({
+            name: ingredient.name.trim(),
+            quantity: Number(ingredient.quantity),
+            unit: ingredient.unit.trim(),
+            productId: null,
+          })),
+        }),
+      });
+    },
+    onSuccess: () => { closeRecipe(); refreshRecipes(); },
+    onError: (error) => Alert.alert("No se pudo guardar la receta", messageFrom(error)),
+  });
+  const removeRecipe = useMutation({
+    mutationFn: (recipeId: string) => queueableRequest(homeId, `/api/homes/${homeId}/recipes/${recipeId}`, { method: "DELETE" }),
+    onSuccess: () => { closeRecipe(); refreshRecipes(); refreshMeals(); },
+    onError: (error) => Alert.alert("No se pudo borrar la receta", messageFrom(error)),
+  });
   const movePeriod = (direction: -1 | 1) =>
     setAnchorDate((current) =>
       shiftMealDate(current, direction * (view === "day" ? 1 : 7)),
@@ -1553,30 +1647,32 @@ function MealPlanner({
           ? styles.mealSlotSnack
           : styles.mealSlotDinner;
   const renderSlot = (date: string, type: MealSlotType, label: string) => {
-    const entry = mealAt(date, type);
+    const entries = mealsAt(date, type);
     return (
-      <Pressable
+      <View
         key={`${date}-${type}`}
-        accessibilityRole="button"
-        accessibilityLabel={`${label} del ${new Date(`${date}T12:00:00`).toLocaleDateString("es-ES")}: ${entry?.title ?? "sin planificar"}`}
         style={[
           styles.mealSlotCard,
           slotStyle(type),
           view === "day" && width >= 720 && styles.mealSlotCardWide,
         ]}
-        onPress={() => openSlot(date, type)}
       >
         <View style={styles.mealSlotHeader}>
           <Text style={styles.mealSlotLabel}>{label}</Text>
-          <Text style={styles.mealSlotAction}>{entry ? "Editar" : "＋ Añadir"}</Text>
+          <Pressable accessibilityRole="button" accessibilityLabel={`Añadir plato a ${label}`} onPress={() => openSlot(date, type)}>
+            <Text style={styles.mealSlotAction}>＋ Añadir plato</Text>
+          </Pressable>
         </View>
-        <Text
-          style={[styles.mealSlotTitle, !entry && styles.mealSlotPlaceholder]}
-          numberOfLines={2}
-        >
-          {entry?.title ?? `Planificar ${label.toLocaleLowerCase("es-ES")}`}
-        </Text>
-      </Pressable>
+        {entries.length ? entries.map((entry) => (
+          <Pressable key={entry.id} accessibilityRole="button" accessibilityLabel={`Editar ${entry.title}`} style={styles.mealDishRow} onPress={() => openSlot(date, type, entry)}>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.mealSlotTitle} numberOfLines={2}>{entry.title}</Text>
+              {entry.recipeId ? <Text style={styles.mealDishRecipe}>Con receta · Ver o editar</Text> : null}
+            </View>
+            <Text style={styles.mealDishChevron}>›</Text>
+          </Pressable>
+        )) : <Text style={styles.mealSlotPlaceholder}>Todavía no hay platos</Text>}
+      </View>
     );
   };
   if (isLoading) return <ActivityIndicator />;
@@ -1591,6 +1687,29 @@ function MealPlanner({
   return (
     <>
       <ScrollView contentContainerStyle={styles.mealPlannerScroll}>
+        <View style={styles.mealSectionSelector} accessibilityRole="tablist">
+          <Pressable accessibilityRole="tab" accessibilityState={{ selected: section === "planner" }} style={[styles.mealSectionButton, section === "planner" && styles.mealSectionButtonActive]} onPress={() => setSection("planner")}>
+            <Text style={[styles.mealSectionButtonText, section === "planner" && styles.mealSectionButtonTextActive]}>Planificador</Text>
+          </Pressable>
+          <Pressable accessibilityRole="tab" accessibilityState={{ selected: section === "recipes" }} style={[styles.mealSectionButton, section === "recipes" && styles.mealSectionButtonActive]} onPress={() => setSection("recipes")}>
+            <Text style={[styles.mealSectionButtonText, section === "recipes" && styles.mealSectionButtonTextActive]}>Recetario</Text>
+          </Pressable>
+        </View>
+        {section === "recipes" ? (
+          <View style={styles.recipeBook}>
+            <View style={styles.recipeBookHeader}>
+              <View style={{ flex: 1 }}><Text style={styles.recipeBookTitle}>Tu libro de recetas</Text><Text style={styles.recipeBookSubtitle}>Guarda ingredientes y preparación, y úsala después en cualquier comida.</Text></View>
+              <AccessibleButton label="Nueva receta" style={styles.button} textStyle={styles.buttonText} onPress={() => openRecipe()} />
+            </View>
+            {recipes.length ? <View style={styles.recipeGrid}>{recipes.map((recipe) => (
+              <Pressable key={recipe.id} accessibilityRole="button" accessibilityLabel={`Abrir receta ${recipe.name}`} style={styles.recipeCard} onPress={() => openRecipe(recipe)}>
+                <View style={styles.recipeCardTop}><Text style={styles.recipeCardTitle}>{recipe.name}</Text><Text style={styles.recipeCardArrow}>›</Text></View>
+                <Text style={styles.recipeCardMeta}>♙ {recipe.servings} raciones · ◷ {recipe.preparationMinutes} min</Text>
+                <Text style={styles.recipeIngredientPreview} numberOfLines={3}>{recipe.ingredients.length ? recipe.ingredients.map((ingredient) => `${ingredient.quantity} ${ingredient.unit} ${ingredient.name}`).join(" · ") : "Sin ingredientes todavía"}</Text>
+              </Pressable>
+            ))}</View> : <View style={styles.recipeEmpty}><Text style={styles.emptyTitle}>Empieza tu recetario</Text><Text style={styles.subtitle}>Crea una receta con sus ingredientes y pasos de preparación.</Text></View>}
+          </View>
+        ) : <>
         <View style={styles.agendaViewSelector}>
           {(
             [
@@ -1685,6 +1804,7 @@ function MealPlanner({
             ))}
           </ScrollView>
         )}
+        </>}
       </ScrollView>
       <Modal
         visible={!!editor}
@@ -1728,6 +1848,12 @@ function MealPlanner({
               maxLength={120}
               onChangeText={setMealTitle}
             />
+            <Text style={styles.fieldLabel}>Vincular una receta (opcional)</Text>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.recipePicker}>
+              <Pressable accessibilityRole="button" style={[styles.recipePickerChip, !selectedRecipeId && styles.recipePickerChipActive]} onPress={() => chooseRecipe()}><Text style={styles.recipePickerText}>Sin receta</Text></Pressable>
+              {recipes.map((recipe) => <Pressable key={recipe.id} accessibilityRole="button" accessibilityLabel={`Usar receta ${recipe.name}`} style={[styles.recipePickerChip, selectedRecipeId === recipe.id && styles.recipePickerChipActive]} onPress={() => chooseRecipe(recipe)}><Text style={styles.recipePickerText}>{recipe.name}</Text></Pressable>)}
+            </ScrollView>
+            {selectedRecipeId ? (() => { const recipe = recipes.find((item) => item.id === selectedRecipeId); return recipe ? <View style={styles.recipeMealPreview}><Text style={styles.recipeMealPreviewTitle}>{recipe.servings} raciones · {recipe.preparationMinutes} min</Text><Text style={styles.recipeMealPreviewText}>{recipe.ingredients.map((ingredient) => `${ingredient.quantity} ${ingredient.unit} ${ingredient.name}`).join(" · ") || "Sin ingredientes"}</Text></View> : null; })() : null}
             <View style={styles.modalActions}>
               {editor?.entry ? (
                 <AccessibleButton
@@ -1759,6 +1885,21 @@ function MealPlanner({
           </View>
         </View>
       </Modal>
+      <Modal visible={!!recipeEditor} transparent animationType="fade" onRequestClose={closeRecipe}>
+        <View style={styles.modalBackdrop}>
+          <View style={[styles.modalCard, styles.recipeModalCard]}>
+            <View style={styles.modalHeader}><View><Text style={styles.eyebrow}>RECETARIO</Text><Text style={styles.modalTitle}>{recipeEditor === "new" ? "Nueva receta" : "Editar receta"}</Text></View><Pressable accessibilityRole="button" accessibilityLabel="Cerrar receta" style={styles.closeButton} onPress={closeRecipe}><Text style={styles.closeButtonText}>×</Text></Pressable></View>
+            <ScrollView contentContainerStyle={styles.recipeForm} keyboardShouldPersistTaps="handled">
+              <Text style={styles.fieldLabel}>Nombre</Text><TextInput accessibilityLabel="Nombre de la receta" style={styles.input} placeholder="Ej. Lasaña de verduras" value={recipeName} maxLength={120} onChangeText={setRecipeName} />
+              <View style={styles.recipeNumbersRow}><View style={{ flex: 1 }}><Text style={styles.fieldLabel}>Raciones</Text><TextInput accessibilityLabel="Raciones" style={styles.input} keyboardType="number-pad" value={recipeServings} onChangeText={setRecipeServings} /></View><View style={{ flex: 1 }}><Text style={styles.fieldLabel}>Minutos</Text><TextInput accessibilityLabel="Tiempo de preparación" style={styles.input} keyboardType="number-pad" value={recipeMinutes} onChangeText={setRecipeMinutes} /></View></View>
+              <View style={styles.recipeIngredientHeader}><Text style={styles.recipeFormTitle}>Ingredientes</Text><Pressable accessibilityRole="button" accessibilityLabel="Añadir ingrediente" onPress={() => setRecipeIngredients((current) => [...current, emptyIngredient()])}><Text style={styles.mealSlotAction}>＋ Ingrediente</Text></Pressable></View>
+              {recipeIngredients.map((ingredient, index) => <View key={ingredient.key} style={styles.recipeIngredientRow}><TextInput accessibilityLabel={`Ingrediente ${index + 1}`} style={[styles.input, styles.recipeIngredientName]} placeholder="Ingrediente" value={ingredient.name} onChangeText={(name) => setRecipeIngredients((current) => current.map((item) => item.key === ingredient.key ? { ...item, name } : item))} /><TextInput accessibilityLabel={`Cantidad del ingrediente ${index + 1}`} style={[styles.input, styles.recipeQuantityInput]} keyboardType="decimal-pad" placeholder="1" value={ingredient.quantity} onChangeText={(quantity) => setRecipeIngredients((current) => current.map((item) => item.key === ingredient.key ? { ...item, quantity } : item))} /><TextInput accessibilityLabel={`Unidad del ingrediente ${index + 1}`} style={[styles.input, styles.recipeUnitInput]} placeholder="g" value={ingredient.unit} onChangeText={(unit) => setRecipeIngredients((current) => current.map((item) => item.key === ingredient.key ? { ...item, unit } : item))} /><Pressable accessibilityRole="button" accessibilityLabel={`Eliminar ingrediente ${index + 1}`} style={styles.recipeIngredientRemove} onPress={() => setRecipeIngredients((current) => current.filter((item) => item.key !== ingredient.key))}><Text style={styles.dangerButtonText}>×</Text></Pressable></View>)}
+              <Text style={styles.fieldLabel}>Preparación</Text><TextInput accessibilityLabel="Preparación de la receta" style={[styles.input, styles.recipeDescriptionInput]} multiline placeholder="Escribe los pasos de la receta…" value={recipeDescription} maxLength={4000} onChangeText={setRecipeDescription} />
+            </ScrollView>
+            <View style={styles.modalActions}>{recipeEditor !== "new" ? <AccessibleButton label="Eliminar" busy={removeRecipe.isPending} style={styles.mealDeleteButton} textStyle={styles.dangerButtonText} onPress={() => recipeEditor && removeRecipe.mutate(recipeEditor.id)} /> : <AccessibleButton label="Cancelar" style={styles.secondaryButton} textStyle={styles.secondaryButtonText} onPress={closeRecipe} />}<AccessibleButton label="Guardar receta" busy={saveRecipe.isPending} disabled={!recipeName.trim() || Number(recipeServings) < 1 || Number(recipeMinutes) < 0 || validIngredients.length !== recipeIngredients.length} style={styles.button} textStyle={styles.buttonText} onPress={() => saveRecipe.mutate()} /></View>
+          </View>
+        </View>
+      </Modal>
     </>
   );
 }
@@ -1775,7 +1916,9 @@ function TaskBoard({
   isLoading: boolean;
 }) {
   const qc = useQueryClient();
-  const { height } = useWindowDimensions();
+  const { width } = useWindowDimensions();
+  const [statusFilter, setStatusFilter] = useState<"All" | "Pending" | "InProgress" | "Postponed" | "Completed">("All");
+  const [expandedTask, setExpandedTask] = useState<string>();
   const [checklistDrafts, setChecklistDrafts] = useState<
     Record<string, string>
   >({});
@@ -1850,6 +1993,15 @@ function TaskBoard({
   const activeDraft = checklistTask
     ? (checklistDrafts[checklistTask] ?? "")
     : "";
+  const visibleTasks = tasks
+    .filter((task) => statusFilter === "All" || task.status === statusFilter)
+    .sort((left, right) => {
+      if (left.status === "Completed" && right.status !== "Completed") return 1;
+      if (right.status === "Completed" && left.status !== "Completed") return -1;
+      if (!left.dueAt) return 1;
+      if (!right.dueAt) return -1;
+      return new Date(left.dueAt).getTime() - new Date(right.dueAt).getTime();
+    });
   const renderTask = (task: TaskItem) => {
     const completed = task.status === "Completed";
     const member = members.find((x) => x.userId === task.assignedUserId);
@@ -1859,6 +2011,7 @@ function TaskBoard({
         style={[
           styles.card,
           styles.taskListCard,
+          width >= 900 && styles.taskListCardWide,
           completed && styles.completedCard,
         ]}
       >
@@ -1892,7 +2045,13 @@ function TaskBoard({
             </Text>
           </View>
         </View>
-        {[...(task.checklist ?? [])]
+        {(task.checklist?.length ?? 0) > 0 && (
+          <Pressable accessibilityRole="button" accessibilityLabel={`${expandedTask === task.id ? "Ocultar" : "Mostrar"} pasos de ${task.title}`} style={styles.taskChecklistSummary} onPress={() => setExpandedTask((current) => current === task.id ? undefined : task.id)}>
+            <Text style={styles.taskChecklistSummaryText}>{task.checklist?.filter((item) => item.isCompleted).length ?? 0} de {task.checklist?.length ?? 0} pasos completados</Text>
+            <Text style={styles.taskChecklistSummaryAction}>{expandedTask === task.id ? "Ocultar" : "Ver pasos"}</Text>
+          </Pressable>
+        )}
+        {expandedTask === task.id && [...(task.checklist ?? [])]
           .sort((a, b) => a.position - b.position)
           .map((item) => (
             <Pressable
@@ -1959,44 +2118,25 @@ function TaskBoard({
   };
   return (
     <>
-      <ScrollView
-        horizontal
-        showsHorizontalScrollIndicator
-        contentContainerStyle={styles.taskListsScroll}
-      >
-        {groupTasksByStatus(tasks).map(({ status, tasks: listTasks }) => {
-          return (
-            <View
-              key={status}
-              style={[
-                styles.taskListColumn,
-                status === "Pending" && styles.agendaColumnPending,
-                status === "InProgress" && styles.agendaColumnInProgress,
-                status === "Postponed" && styles.agendaColumnPostponed,
-                status === "Completed" && styles.agendaColumnCompleted,
-              ]}
-            >
-              <View style={styles.taskListHeader}>
-                <Text style={styles.taskListTitle}>{statusLabels[status]}</Text>
-                <Text style={styles.taskListCount}>{listTasks.length}</Text>
-              </View>
-              <ScrollView
-                nestedScrollEnabled
-                showsVerticalScrollIndicator={false}
-                style={{ maxHeight: Math.max(320, height - 390) }}
-                contentContainerStyle={styles.taskListItems}
-              >
-                {listTasks.length ? (
-                  listTasks.map(renderTask)
-                ) : (
-                  <Text style={styles.taskListEmpty}>
-                    No hay tareas en esta lista.
-                  </Text>
-                )}
-              </ScrollView>
-            </View>
-          );
-        })}
+      <ScrollView contentContainerStyle={styles.taskOverview}>
+        <View style={styles.taskOverviewHeader}>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.taskOverviewTitle}>Tareas del hogar</Text>
+            <Text style={styles.taskOverviewSubtitle}>Consulta lo importante, completa tareas y cambia su estado sin mover tarjetas entre columnas.</Text>
+          </View>
+          <View style={styles.taskOverviewProgress}>
+            <Text style={styles.taskOverviewProgressValue}>{tasks.filter((task) => task.status !== "Completed").length}</Text>
+            <Text style={styles.taskOverviewProgressLabel}>pendientes</Text>
+          </View>
+        </View>
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.taskFilterRow} accessibilityRole="tablist">
+          {(["All", "Pending", "InProgress", "Postponed", "Completed"] as const).map((status) => {
+            const label = status === "All" ? "Todas" : statusLabels[status];
+            const count = status === "All" ? tasks.length : tasks.filter((task) => task.status === status).length;
+            return <Pressable key={status} accessibilityRole="tab" accessibilityState={{ selected: statusFilter === status }} style={[styles.taskFilterChip, statusFilter === status && styles.taskFilterChipActive]} onPress={() => setStatusFilter(status)}><Text style={[styles.taskFilterText, statusFilter === status && styles.taskFilterTextActive]}>{label}</Text><Text style={[styles.taskFilterCount, statusFilter === status && styles.taskFilterCountActive]}>{count}</Text></Pressable>;
+          })}
+        </ScrollView>
+        {visibleTasks.length ? <View style={styles.taskSimpleList}>{visibleTasks.map(renderTask)}</View> : <View style={styles.taskEmptyState}><Text style={styles.emptyTitle}>No hay tareas aquí</Text><Text style={styles.subtitle}>Cambia el filtro o crea una tarea nueva.</Text></View>}
       </ScrollView>
       <Modal
         visible={!!checklistTask}
@@ -6037,6 +6177,11 @@ function HomeApp({ onLogout }: { onLogout: () => void }) {
     enabled: !!home && tab === "events",
     queryFn: () => request(`/api/homes/${home!.id}/tasks`),
   });
+  const recipes = useQuery<RecipeItem[]>({
+    queryKey: ["recipes", home?.id],
+    enabled: !!home && tab === "meals",
+    queryFn: () => request(`/api/homes/${home!.id}/recipes`),
+  });
   const taskBoards = useQuery<TaskBoardDefinition[]>({
     queryKey: ["task-boards", home?.id],
     enabled: !!home,
@@ -6497,8 +6642,9 @@ function HomeApp({ onLogout }: { onLogout: () => void }) {
       ) : tab === "meals" ? (
         <MealPlanner
           meals={items.data ?? []}
+          recipes={recipes.data ?? []}
           homeId={home.id}
-          isLoading={items.isLoading}
+          isLoading={items.isLoading || recipes.isLoading}
         />
       ) : tab === "products" ? (
         <InventoryBoard
@@ -7085,6 +7231,18 @@ const styles = StyleSheet.create({
   agendaViewButtonText: { color: "#7A687D", fontWeight: "700" },
   agendaViewButtonTextActive: { color: "#624B69", fontWeight: "900" },
   mealPlannerScroll: { gap: 4, paddingBottom: 40 },
+  mealSectionSelector: {
+    flexDirection: "row",
+    gap: 8,
+    padding: 5,
+    borderRadius: 18,
+    backgroundColor: "#EFE6F0",
+    marginBottom: 16,
+  },
+  mealSectionButton: { flex: 1, minHeight: 44, alignItems: "center", justifyContent: "center", borderRadius: 14 },
+  mealSectionButtonActive: { backgroundColor: "#FFFDFE" },
+  mealSectionButtonText: { color: "#806F83", fontWeight: "800" },
+  mealSectionButtonTextActive: { color: "#604668", fontWeight: "900" },
   mealPeriodHeader: {
     flexDirection: "row",
     alignItems: "center",
@@ -7167,6 +7325,17 @@ const styles = StyleSheet.create({
     marginTop: 12,
   },
   mealSlotPlaceholder: { color: "#907F91", fontWeight: "600" },
+  mealDishRow: {
+    minHeight: 58,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    paddingVertical: 6,
+    borderBottomWidth: 1,
+    borderBottomColor: "rgba(111, 78, 115, .10)",
+  },
+  mealDishRecipe: { color: "#8665A7", fontSize: 11, fontWeight: "700", marginTop: 2 },
+  mealDishChevron: { color: "#8665A7", fontSize: 25, fontWeight: "500" },
   mealEditorDate: {
     color: "#866F88",
     fontWeight: "700",
@@ -7180,6 +7349,45 @@ const styles = StyleSheet.create({
     alignItems: "center",
     backgroundColor: "#A3523F",
   },
+  recipeBook: { gap: 18 },
+  recipeBookHeader: { flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 14 },
+  recipeBookTitle: { color: "#49384F", fontSize: 24, fontWeight: "900" },
+  recipeBookSubtitle: { color: "#817284", lineHeight: 20, marginTop: 4, maxWidth: 620 },
+  recipeGrid: { flexDirection: "row", flexWrap: "wrap", gap: 12 },
+  recipeCard: {
+    width: 280,
+    flexGrow: 1,
+    minHeight: 160,
+    borderRadius: 20,
+    padding: 18,
+    backgroundColor: "#FFFDFE",
+    borderWidth: 1,
+    borderColor: "#EADFEB",
+  },
+  recipeCardTop: { flexDirection: "row", alignItems: "flex-start", gap: 8 },
+  recipeCardTitle: { flex: 1, color: "#49384F", fontSize: 19, fontWeight: "900" },
+  recipeCardArrow: { color: "#9A6FA6", fontSize: 26 },
+  recipeCardMeta: { color: "#8665A7", fontWeight: "800", marginTop: 12 },
+  recipeIngredientPreview: { color: "#7D6E82", lineHeight: 20, marginTop: 12 },
+  recipeEmpty: { alignItems: "center", padding: 36, borderRadius: 22, backgroundColor: "#F8F1F7" },
+  recipePicker: { gap: 8, paddingVertical: 4, paddingRight: 8 },
+  recipePickerChip: { minHeight: 42, justifyContent: "center", paddingHorizontal: 13, borderRadius: 14, backgroundColor: "#F1EAF2", borderWidth: 1, borderColor: "transparent" },
+  recipePickerChipActive: { backgroundColor: "#E3D1EB", borderColor: "#B895C6" },
+  recipePickerText: { color: "#624B69", fontWeight: "800" },
+  recipeMealPreview: { padding: 13, borderRadius: 15, backgroundColor: "#F6EEF7" },
+  recipeMealPreviewTitle: { color: "#604668", fontWeight: "900" },
+  recipeMealPreviewText: { color: "#817284", lineHeight: 19, marginTop: 5 },
+  recipeModalCard: { maxHeight: "94%" },
+  recipeForm: { gap: 9, paddingBottom: 10 },
+  recipeNumbersRow: { flexDirection: "row", gap: 10 },
+  recipeIngredientHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 10, marginTop: 6 },
+  recipeFormTitle: { color: "#49384F", fontSize: 17, fontWeight: "900" },
+  recipeIngredientRow: { flexDirection: "row", alignItems: "center", gap: 6, flexWrap: "wrap" },
+  recipeIngredientName: { flex: 1, minWidth: 150 },
+  recipeQuantityInput: { width: 78 },
+  recipeUnitInput: { width: 86 },
+  recipeIngredientRemove: { width: 44, height: 44, alignItems: "center", justifyContent: "center", borderRadius: 13, backgroundColor: "#F6E2E7" },
+  recipeDescriptionInput: { minHeight: 120, textAlignVertical: "top" },
   monthHeader: {
     flexDirection: "row",
     alignItems: "center",
@@ -7527,6 +7735,31 @@ const styles = StyleSheet.create({
   },
   memberChipActive: { backgroundColor: "#CBE5D5" },
   taskHeader: { flexDirection: "row", alignItems: "center", gap: 12 },
+  taskOverview: { gap: 18, paddingBottom: 40 },
+  taskOverviewHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 16,
+    padding: 20,
+    borderRadius: 22,
+    backgroundColor: "#F3E7F4",
+    borderWidth: 1,
+    borderColor: "#E6D7E8",
+  },
+  taskOverviewTitle: { color: "#49384F", fontSize: 24, fontWeight: "900" },
+  taskOverviewSubtitle: { color: "#7D6E82", lineHeight: 20, marginTop: 5, maxWidth: 680 },
+  taskOverviewProgress: { minWidth: 86, alignItems: "center", padding: 12, borderRadius: 18, backgroundColor: "#FFF9FC" },
+  taskOverviewProgressValue: { color: "#76518D", fontSize: 25, fontWeight: "900" },
+  taskOverviewProgressLabel: { color: "#8B778E", fontSize: 11, fontWeight: "800" },
+  taskFilterRow: { gap: 8, paddingRight: 10 },
+  taskFilterChip: { minHeight: 44, flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 14, borderRadius: 16, backgroundColor: "#F2EBF2", borderWidth: 1, borderColor: "transparent" },
+  taskFilterChipActive: { backgroundColor: "#DDC8E6", borderColor: "#B895C6" },
+  taskFilterText: { color: "#78677B", fontWeight: "800" },
+  taskFilterTextActive: { color: "#533C5B", fontWeight: "900" },
+  taskFilterCount: { minWidth: 23, paddingHorizontal: 6, paddingVertical: 3, borderRadius: 999, overflow: "hidden", textAlign: "center", color: "#7F6D82", backgroundColor: "#FFFDFE", fontSize: 11, fontWeight: "900" },
+  taskFilterCountActive: { color: "#604668", backgroundColor: "#F8F0FA" },
+  taskSimpleList: { flexDirection: "row", flexWrap: "wrap", gap: 12 },
+  taskEmptyState: { alignItems: "center", padding: 38, borderRadius: 22, backgroundColor: "#F8F1F7" },
   taskListsScroll: { gap: 12, paddingBottom: 40, paddingRight: 4 },
   taskListColumn: {
     width: 320,
@@ -7558,9 +7791,13 @@ const styles = StyleSheet.create({
     fontWeight: "900",
     textAlign: "center",
   },
-  taskListCard: { padding: 14 },
+  taskListCard: { width: "100%", padding: 16 },
+  taskListCardWide: { width: "48.8%", flexGrow: 1 },
   taskListItems: { gap: 12, paddingBottom: 4 },
   taskListMeta: { color: "#837486", fontSize: 12, marginTop: 5 },
+  taskChecklistSummary: { minHeight: 44, flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 10, marginTop: 12, paddingHorizontal: 12, borderRadius: 13, backgroundColor: "#F7F1F7" },
+  taskChecklistSummaryText: { color: "#746377", fontSize: 12, fontWeight: "700" },
+  taskChecklistSummaryAction: { color: "#8665A7", fontSize: 12, fontWeight: "900" },
   taskListEmpty: {
     color: "#8B7A8D",
     textAlign: "center",
