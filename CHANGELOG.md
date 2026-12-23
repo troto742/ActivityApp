@@ -4,6 +4,17 @@ Este documento recoge los cambios relevantes de Home Manager. Se mantiene siguie
 
 ## Cambios sin publicar
 
+### Añadido
+
+- Recetario del hogar con nombre, raciones, tiempo, ingredientes, cantidades, unidades y pasos de preparación, editable desde la sección Menú.
+- Selección de recetas al planificar una comida, con vista previa de ingredientes y datos de preparación.
+
+### Cambiado
+
+- Cada desayuno, almuerzo, merienda o cena admite ahora varios platos independientes, que se pueden añadir, editar y borrar por separado en las vistas diaria y semanal.
+- La interfaz de Menú separa claramente el planificador y el recetario mediante dos vistas accesibles.
+- Tareas abandona la distribución tipo Trello y muestra una vista directa con resumen, filtros por estado, orden por fecha, tarjetas adaptables y checklists desplegables.
+
 ### Corregido
 
 - El encabezado mantiene ahora la acción de cerrar sesión dentro del área visible y pulsable incluso con nombres de hogar largos o ventanas estrechas.
@@ -18,7 +29,6 @@ Este documento recoge los cambios relevantes de Home Manager. Se mantiene siguie
 
 - Renovación visual general con acceso en formato de bienvenida, cabecera pastel con mayor jerarquía, accesos rápidos agrupados, navegación principal con iconos y una zona de trabajo diferenciada y adaptable.
 - Navegación móvil persistente en la parte inferior, accesos rápidos en una sola fila desplazable y acción contextual visible para cambiar de sección sin recorrer toda la página.
-- La sección Tareas se organiza en listas horizontales de Pendientes, En proceso, Aplazadas y Completadas, con contadores y movimiento mediante los controles de cada tarjeta.
 - Las plantillas de tableros de Rutina diaria, Rutina semanal, Limpieza y Proyecto del hogar crean cinco tarjetas básicas con pasos sugeridos.
 - Dependencias móviles alineadas con los parches compatibles actuales de Expo SDK 58.
 

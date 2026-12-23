@@ -30,7 +30,7 @@ public sealed class PrivateResourcesAndRealtimeTests(ApiFixture fixture)
     }
 
     [Fact]
-    public async Task Meals_UpsertOneEntryPerDateAndSlot_AndCanBeDeleted()
+    public async Task Meals_AllowSeveralDishesPerSlot_AndCanBeEditedAndDeleted()
     {
         var owner = await Register("meal-owner");
         var homeId = await CreateHome(owner.Token, "Menú semanal");
@@ -43,22 +43,68 @@ public sealed class PrivateResourcesAndRealtimeTests(ApiFixture fixture)
         Assert.Equal(HttpStatusCode.Created, created.StatusCode);
         var mealId = (await created.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
 
-        var updated = await SendJson(owner.Token, HttpMethod.Post, $"/api/homes/{homeId}/meals", new
+        var second = await SendJson(owner.Token, HttpMethod.Post, $"/api/homes/{homeId}/meals", new
         {
             title = "Avena con plátano", mealType = "Breakfast", plannedFor
+        });
+        Assert.Equal(HttpStatusCode.Created, second.StatusCode);
+        var secondMealId = (await second.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+
+        var updated = await SendJson(owner.Token, HttpMethod.Patch, $"/api/homes/{homeId}/meals/{secondMealId}", new
+        {
+            title = "Avena, plátano y canela", mealType = "Breakfast", plannedFor
         });
         Assert.Equal(HttpStatusCode.OK, updated.StatusCode);
 
         var list = await Send(owner.Token, HttpMethod.Get, $"/api/homes/{homeId}/meals");
         var meals = (await list.Content.ReadFromJsonAsync<JsonElement>()).EnumerateArray().ToArray();
-        Assert.Single(meals);
-        Assert.Equal("Avena con plátano", meals[0].GetProperty("title").GetString());
-        Assert.Equal("Breakfast", meals[0].GetProperty("mealType").GetString());
+        Assert.Equal(2, meals.Length);
+        Assert.Contains(meals, meal => meal.GetProperty("title").GetString() == "Tostadas con fruta");
+        Assert.Contains(meals, meal => meal.GetProperty("title").GetString() == "Avena, plátano y canela");
+        Assert.All(meals, meal => Assert.Equal("Breakfast", meal.GetProperty("mealType").GetString()));
 
         var deleted = await Send(owner.Token, HttpMethod.Delete, $"/api/homes/{homeId}/meals/{mealId}");
         Assert.Equal(HttpStatusCode.NoContent, deleted.StatusCode);
         var empty = await Send(owner.Token, HttpMethod.Get, $"/api/homes/{homeId}/meals");
-        Assert.Empty((await empty.Content.ReadFromJsonAsync<JsonElement>()).EnumerateArray());
+        Assert.Single((await empty.Content.ReadFromJsonAsync<JsonElement>()).EnumerateArray());
+    }
+
+    [Fact]
+    public async Task Recipes_CanBeCreatedEditedAndDeletedWithoutLeavingDanglingMeals()
+    {
+        var owner = await Register("recipe-owner");
+        var homeId = await CreateHome(owner.Token, "Recetario");
+        var created = await SendJson(owner.Token, HttpMethod.Post, $"/api/homes/{homeId}/recipes", new
+        {
+            name = "Crema de calabaza", description = "Triturar y servir.", servings = 4, preparationMinutes = 35,
+            ingredients = new[] { new { name = "Calabaza", quantity = 800, unit = "g", productId = (Guid?)null } }
+        });
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        var recipeId = (await created.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+
+        var updated = await SendJson(owner.Token, HttpMethod.Patch, $"/api/homes/{homeId}/recipes/{recipeId}", new
+        {
+            name = "Crema de calabaza suave", description = "Cocer, triturar y servir.", servings = 4, preparationMinutes = 40,
+            ingredients = new[]
+            {
+                new { name = "Calabaza", quantity = 800, unit = "g", productId = (Guid?)null },
+                new { name = "Caldo vegetal", quantity = 500, unit = "ml", productId = (Guid?)null }
+            }
+        });
+        Assert.Equal(HttpStatusCode.OK, updated.StatusCode);
+
+        var plannedFor = new DateOnly(2026, 12, 12);
+        var meal = await SendJson(owner.Token, HttpMethod.Post, $"/api/homes/{homeId}/meals", new
+        {
+            title = "Crema de calabaza suave", mealType = "Cena", plannedFor, recipeId
+        });
+        Assert.Equal(HttpStatusCode.Created, meal.StatusCode);
+
+        var deleted = await Send(owner.Token, HttpMethod.Delete, $"/api/homes/{homeId}/recipes/{recipeId}");
+        Assert.Equal(HttpStatusCode.NoContent, deleted.StatusCode);
+        var mealsResponse = await Send(owner.Token, HttpMethod.Get, $"/api/homes/{homeId}/meals");
+        var savedMeal = (await mealsResponse.Content.ReadFromJsonAsync<JsonElement>()).EnumerateArray().Single();
+        Assert.Equal(JsonValueKind.Null, savedMeal.GetProperty("recipeId").ValueKind);
     }
 
     [Fact]
