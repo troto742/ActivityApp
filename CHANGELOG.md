@@ -6,12 +6,18 @@ Este documento recoge los cambios relevantes de Home Manager. Se mantiene siguie
 
 ### Corregido
 
+- El encabezado mantiene ahora la acción de cerrar sesión dentro del área visible y pulsable incluso con nombres de hogar largos o ventanas estrechas.
+
+### Corregido
+
 - Los tableros creados con una plantilla muestran inmediatamente sus tarjetas predeterminadas, y una migración completa los tableros de rutina antiguos que estaban vacíos sin duplicar tareas.
 - Los productos de una lista de compra se pueden editar antes de recibirlos, incluyendo nombre, cantidad y unidad.
 - La confirmación para borrar productos y listas de compra ahora ejecuta la acción correctamente en web y mantiene el diálogo nativo en Android e iOS.
 
 ### Cambiado
 
+- Renovación visual general con acceso en formato de bienvenida, cabecera pastel con mayor jerarquía, accesos rápidos agrupados, navegación principal con iconos y una zona de trabajo diferenciada y adaptable.
+- Navegación móvil persistente en la parte inferior, accesos rápidos en una sola fila desplazable y acción contextual visible para cambiar de sección sin recorrer toda la página.
 - La sección Tareas se organiza en listas horizontales de Pendientes, En proceso, Aplazadas y Completadas, con contadores y movimiento mediante los controles de cada tarjeta.
 - Las plantillas de tableros de Rutina diaria, Rutina semanal, Limpieza y Proyecto del hogar crean cinco tarjetas básicas con pasos sugeridos.
 - Dependencias móviles alineadas con los parches compatibles actuales de Expo SDK 58.

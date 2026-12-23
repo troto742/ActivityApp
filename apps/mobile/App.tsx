@@ -374,6 +374,8 @@ function useHomeRealtime(homeId: string | undefined, queryClient: QueryClient) {
 }
 
 function Login({ onDone }: { onDone: () => void }) {
+  const { width } = useWindowDimensions();
+  const wideAuth = width >= 820;
   const [register, setRegister] = useState(false),
     [name, setName] = useState(""),
     [email, setEmail] = useState(""),
@@ -454,64 +456,111 @@ function Login({ onDone }: { onDone: () => void }) {
     resetPassword.length >= 10 &&
     resetPassword === repeatResetPassword;
   return (
-    <SafeAreaView style={styles.center}>
-      <Text style={styles.brand} accessibilityRole="header">
-        Home Manager
-      </Text>
-      <Text style={styles.subtitle}>Tu hogar, en calma y en común.</Text>
-      {register && (
-        <TextInput
-          style={styles.input}
-          accessibilityLabel="Nombre"
-          placeholder="Nombre"
-          value={name}
-          onChangeText={setName}
-        />
-      )}
-      <TextInput
-        style={styles.input}
-        accessibilityLabel="Correo electrónico"
-        placeholder="Correo"
-        autoCapitalize="none"
-        value={email}
-        onChangeText={setEmail}
-      />
-      <TextInput
-        style={styles.input}
-        accessibilityLabel="Contraseña"
-        placeholder="Contraseña"
-        secureTextEntry
-        value={password}
-        onChangeText={setPassword}
-      />
-      <Button
-        label={
-          mutation.isPending
-            ? "Un momento…"
-            : register
-              ? "Crear cuenta"
-              : "Entrar"
-        }
-        onPress={() => mutation.mutate()}
-      />
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={register ? "Ya tengo cuenta" : "Crear una cuenta"}
-        onPress={() => setRegister(!register)}
-      >
-        <Text style={styles.link}>
-          {register ? "Ya tengo cuenta" : "Crear una cuenta"}
-        </Text>
-      </Pressable>
-      {!register && (
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Recuperar contraseña"
-          onPress={() => setResetOpen(true)}
-        >
-          <Text style={styles.link}>He olvidado mi contraseña</Text>
-        </Pressable>
-      )}
+    <SafeAreaView style={styles.authPage}>
+      <View style={styles.authGlowTop} />
+      <View style={styles.authGlowBottom} />
+      <ScrollView contentContainerStyle={styles.authPageScroll}>
+        <View style={[styles.authFrame, wideAuth && styles.authFrameWide]}>
+        <View style={[styles.authHero, wideAuth && styles.authHeroWide]}>
+          <View style={styles.authBrandMark}>
+            <Text style={styles.authBrandMarkText}>⌂</Text>
+          </View>
+          <Text style={styles.authEyebrow}>HOME MANAGER</Text>
+          <Text style={styles.authHeroTitle} accessibilityRole="header">
+            Tu hogar, más fácil de cuidar.
+          </Text>
+          <Text style={styles.authHeroText}>
+            Organiza tareas, comidas, compras e inventario en un mismo lugar,
+            compartido con las personas de casa.
+          </Text>
+          <View style={styles.authFeatureList}>
+            {[
+              "Todo el hogar coordinado",
+              "Rutinas y menús a la vista",
+              "Datos privados y sincronizados",
+            ].map((feature) => (
+              <View key={feature} style={styles.authFeatureRow}>
+                <View style={styles.authFeatureDot} />
+                <Text style={styles.authFeatureText}>{feature}</Text>
+              </View>
+            ))}
+          </View>
+        </View>
+        <View style={styles.authCard}>
+          <Text style={styles.eyebrow}>
+            {register ? "NUEVO HOGAR" : "BIENVENIDA"}
+          </Text>
+          <Text style={styles.authCardTitle}>
+            {register ? "Crea tu cuenta" : "Entra en tu hogar"}
+          </Text>
+          <Text style={styles.authCardSubtitle}>
+            {register
+              ? "Empieza a organizar la casa en unos segundos."
+              : "Continúa donde lo dejaste."}
+          </Text>
+          <View style={styles.authFields}>
+            {register && (
+              <TextInput
+                style={styles.input}
+                accessibilityLabel="Nombre"
+                placeholder="Tu nombre"
+                value={name}
+                onChangeText={setName}
+              />
+            )}
+            <TextInput
+              style={styles.input}
+              accessibilityLabel="Correo electrónico"
+              placeholder="Correo electrónico"
+              keyboardType="email-address"
+              autoCapitalize="none"
+              value={email}
+              onChangeText={setEmail}
+            />
+            <TextInput
+              style={styles.input}
+              accessibilityLabel="Contraseña"
+              placeholder="Contraseña"
+              secureTextEntry
+              value={password}
+              onChangeText={setPassword}
+            />
+          </View>
+          <Button
+            label={
+              mutation.isPending
+                ? "Un momento…"
+                : register
+                  ? "Crear cuenta"
+                  : "Entrar"
+            }
+            onPress={() => mutation.mutate()}
+          />
+          <View style={styles.authLinks}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={
+                register ? "Ya tengo cuenta" : "Crear una cuenta"
+              }
+              onPress={() => setRegister(!register)}
+            >
+              <Text style={styles.link}>
+                {register ? "Ya tengo cuenta" : "Crear una cuenta"}
+              </Text>
+            </Pressable>
+            {!register && (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Recuperar contraseña"
+                onPress={() => setResetOpen(true)}
+              >
+                <Text style={styles.link}>He olvidado mi contraseña</Text>
+              </Pressable>
+            )}
+          </View>
+        </View>
+        </View>
+      </ScrollView>
       <Modal
         visible={resetOpen}
         transparent
@@ -6191,9 +6240,20 @@ function HomeApp({ onLogout }: { onLogout: () => void }) {
   const reminderCount =
     reminderSummary.data?.filter((reminder) => !reminder.sentAt).length ?? 0;
   return (
-    <SafeAreaView style={[styles.page, wideLayout && styles.pageWide]}>
+    <SafeAreaView
+      style={[
+        styles.page,
+        wideLayout ? styles.pageWide : styles.pageMobile,
+      ]}
+    >
       <View style={[styles.header, compactHeader && styles.headerCompact]}>
-        <View style={styles.headerTopRow}>
+        <View pointerEvents="none" style={styles.headerGlow} />
+        <View
+          style={[
+            styles.headerTopRow,
+            !wideLayout && styles.headerTopRowMobile,
+          ]}
+        >
           <View style={styles.headerIdentity}>
             <Text style={styles.eyebrow}>MI HOGAR</Text>
             <Text style={styles.brand} accessibilityRole="header">
@@ -6234,7 +6294,10 @@ function HomeApp({ onLogout }: { onLogout: () => void }) {
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="Cerrar sesión"
-            style={styles.logoutButton}
+            style={[
+              styles.logoutButton,
+              !wideLayout && styles.logoutButtonMobile,
+            ]}
             onPress={async () => {
               const refreshToken = await sessionStorage.get("refreshToken");
               try {
@@ -6280,14 +6343,25 @@ function HomeApp({ onLogout }: { onLogout: () => void }) {
         onSelect={selectHome}
         onCreate={() => setHomeCreateOpen(true)}
       />
-      <Text style={styles.navigationLabel}>ACCESOS RÁPIDOS</Text>
-      <View style={styles.secondaryAccess}>
+      <View style={styles.quickAccessPanel}>
+        <View style={styles.panelHeadingRow}>
+          <View>
+            <Text style={styles.navigationLabel}>ACCESOS RÁPIDOS</Text>
+            <Text style={styles.panelHeading}>Todo lo demás, a un toque</Text>
+          </View>
+        </View>
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.secondaryAccess}
+        >
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="Abrir presupuesto"
           style={styles.secondaryAccessButton}
           onPress={() => setShowBudget(true)}
         >
+          <Text style={styles.secondaryAccessIcon}>€</Text>
           <Text style={styles.secondaryAccessText}>Presupuesto</Text>
         </Pressable>
         <Pressable
@@ -6296,6 +6370,7 @@ function HomeApp({ onLogout }: { onLogout: () => void }) {
           style={styles.secondaryAccessButton}
           onPress={() => setShowIssues(true)}
         >
+          <Text style={styles.secondaryAccessIcon}>!</Text>
           <Text style={styles.secondaryAccessText}>Incidencias</Text>
         </Pressable>
         <Pressable
@@ -6304,6 +6379,7 @@ function HomeApp({ onLogout }: { onLogout: () => void }) {
           style={styles.secondaryAccessButton}
           onPress={() => setShowDocuments(true)}
         >
+          <Text style={styles.secondaryAccessIcon}>▤</Text>
           <Text style={styles.secondaryAccessText}>Documentos</Text>
         </Pressable>
         <Pressable
@@ -6315,6 +6391,7 @@ function HomeApp({ onLogout }: { onLogout: () => void }) {
           ]}
           onPress={() => setShowAlerts(true)}
         >
+          <Text style={styles.secondaryAccessIcon}>◇</Text>
           <Text style={styles.secondaryAccessText}>
             Alertas{alertCount ? ` (${alertCount})` : ""}
           </Text>
@@ -6328,6 +6405,7 @@ function HomeApp({ onLogout }: { onLogout: () => void }) {
           ]}
           onPress={() => setShowReminders(true)}
         >
+          <Text style={styles.secondaryAccessIcon}>◷</Text>
           <Text style={styles.secondaryAccessText}>
             Recordatorios{reminderCount ? ` (${reminderCount})` : ""}
           </Text>
@@ -6338,11 +6416,15 @@ function HomeApp({ onLogout }: { onLogout: () => void }) {
           style={styles.secondaryAccessButton}
           onPress={() => setShowSettings(true)}
         >
+          <Text style={styles.secondaryAccessIcon}>○</Text>
           <Text style={styles.secondaryAccessText}>Cuenta</Text>
         </Pressable>
+        </ScrollView>
       </View>
-      <Text style={styles.navigationLabel}>ORGANIZA TU HOGAR</Text>
-      <View style={styles.tabs} accessibilityRole="tablist">
+      {wideLayout ? (
+        <View style={styles.primaryNavigationPanel}>
+        <Text style={styles.navigationLabel}>ORGANIZA TU HOGAR</Text>
+        <View style={styles.tabs} accessibilityRole="tablist">
         {(
           ["tasks", "events", "meals", "products", "shopping-lists"] as Kind[]
         ).map((x) => (
@@ -6355,25 +6437,48 @@ function HomeApp({ onLogout }: { onLogout: () => void }) {
             onPress={() => setTab(x)}
           >
             <Text
+              style={[
+                styles.tabIcon,
+                tab === x && styles.activeTabIcon,
+              ]}
+            >
+              {tabIcons[x]}
+            </Text>
+            <Text
               style={[styles.tabText, tab === x && styles.activeTabText]}
             >
               {labels[x]}
             </Text>
           </Pressable>
         ))}
-      </View>
-      {tab !== "meals" && (
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={createLabels[tab]}
-          style={styles.createButton}
-          onPress={() => setCreateOpen(true)}
-        >
-          <Text style={styles.createButtonPlus}>＋</Text>
-          <Text style={styles.createButtonText}>{createLabels[tab]}</Text>
-        </Pressable>
+        </View>
+        {tab !== "meals" && (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={createLabels[tab]}
+            style={styles.createButton}
+            onPress={() => setCreateOpen(true)}
+          >
+            <Text style={styles.createButtonPlus}>＋</Text>
+            <Text style={styles.createButtonText}>{createLabels[tab]}</Text>
+          </Pressable>
+        )}
+        </View>
+      ) : (
+        tab !== "meals" && (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={createLabels[tab]}
+            style={[styles.createButton, styles.mobileCreateButton]}
+            onPress={() => setCreateOpen(true)}
+          >
+            <Text style={styles.createButtonPlus}>＋</Text>
+            <Text style={styles.createButtonText}>{createLabels[tab]}</Text>
+          </Pressable>
+        )
       )}
-      {tab === "events" ? (
+      <View style={styles.workspacePanel}>
+        {tab === "events" ? (
         <AgendaCalendar
           events={items.data ?? []}
           tasks={agendaTasks.data ?? []}
@@ -6435,6 +6540,44 @@ function HomeApp({ onLogout }: { onLogout: () => void }) {
             </View>
           )}
         </ScrollView>
+        )}
+      </View>
+      {!wideLayout && (
+        <View style={styles.mobileTabBar} accessibilityRole="tablist">
+          {(
+            ["tasks", "events", "meals", "products", "shopping-lists"] as Kind[]
+          ).map((x) => (
+            <Pressable
+              key={x}
+              accessibilityRole="tab"
+              accessibilityLabel={labels[x]}
+              accessibilityState={{ selected: tab === x }}
+              style={[
+                styles.mobileTab,
+                tab === x && styles.mobileTabActive,
+              ]}
+              onPress={() => setTab(x)}
+            >
+              <Text
+                style={[
+                  styles.mobileTabIcon,
+                  tab === x && styles.mobileTabIconActive,
+                ]}
+              >
+                {tabIcons[x]}
+              </Text>
+              <Text
+                style={[
+                  styles.mobileTabText,
+                  tab === x && styles.mobileTabTextActive,
+                ]}
+                numberOfLines={1}
+              >
+                {labels[x]}
+              </Text>
+            </Pressable>
+          ))}
+        </View>
       )}
       <CreateResourceModal
         visible={createOpen}
@@ -6531,6 +6674,13 @@ const labels: Record<Kind, string> = {
   products: "Inventario",
   "shopping-lists": "Compras",
 };
+const tabIcons: Record<Kind, string> = {
+  tasks: "✓",
+  events: "◫",
+  meals: "◒",
+  products: "□",
+  "shopping-lists": "⌁",
+};
 function Button({ label, onPress }: { label: string; onPress: () => void }) {
   return (
     <AccessibleButton
@@ -6576,8 +6726,111 @@ export default function App() {
   );
 }
 const styles = StyleSheet.create({
-  page: { flex: 1, backgroundColor: "#FCF7FB", padding: 20 },
-  pageWide: { width: "100%", maxWidth: 980, alignSelf: "center" },
+  page: { flex: 1, backgroundColor: "#F8F2F8", padding: 20 },
+  pageWide: { width: "100%", maxWidth: 1180, alignSelf: "center" },
+  pageMobile: { padding: 12, paddingBottom: 88 },
+  authPage: {
+    flex: 1,
+    overflow: "hidden",
+    backgroundColor: "#F8F1F7",
+  },
+  authPageScroll: {
+    flexGrow: 1,
+    justifyContent: "center",
+    padding: 22,
+  },
+  authGlowTop: {
+    position: "absolute",
+    width: 360,
+    height: 360,
+    borderRadius: 180,
+    backgroundColor: "#E8D4F1",
+    top: -150,
+    right: -120,
+    opacity: 0.72,
+  },
+  authGlowBottom: {
+    position: "absolute",
+    width: 300,
+    height: 300,
+    borderRadius: 150,
+    backgroundColor: "#F4DCE8",
+    bottom: -150,
+    left: -100,
+    opacity: 0.8,
+  },
+  authFrame: {
+    width: "100%",
+    maxWidth: 1040,
+    alignSelf: "center",
+    borderRadius: 30,
+    overflow: "hidden",
+    backgroundColor: "#FFFDFE",
+    borderWidth: 1,
+    borderColor: "#E8DCE9",
+    shadowColor: "#654B70",
+    shadowOffset: { width: 0, height: 14 },
+    shadowOpacity: 0.12,
+    shadowRadius: 30,
+    elevation: 5,
+  },
+  authFrameWide: { flexDirection: "row", alignItems: "stretch" },
+  authHero: {
+    padding: 28,
+    backgroundColor: "#EBDCF1",
+  },
+  authHeroWide: { width: "48%", justifyContent: "center", padding: 46 },
+  authBrandMark: {
+    width: 54,
+    height: 54,
+    borderRadius: 18,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: "#FFF9FC",
+    marginBottom: 22,
+  },
+  authBrandMarkText: { color: "#8665A7", fontSize: 28, fontWeight: "900" },
+  authEyebrow: {
+    color: "#8B648D",
+    fontSize: 11,
+    fontWeight: "900",
+    letterSpacing: 2,
+    marginBottom: 10,
+  },
+  authHeroTitle: {
+    maxWidth: 410,
+    color: "#49384F",
+    fontSize: 34,
+    lineHeight: 40,
+    fontWeight: "900",
+  },
+  authHeroText: {
+    maxWidth: 430,
+    color: "#735F77",
+    fontSize: 16,
+    lineHeight: 24,
+    marginTop: 14,
+  },
+  authFeatureList: { gap: 11, marginTop: 26 },
+  authFeatureRow: { flexDirection: "row", alignItems: "center", gap: 10 },
+  authFeatureDot: {
+    width: 9,
+    height: 9,
+    borderRadius: 5,
+    backgroundColor: "#A97DAA",
+  },
+  authFeatureText: { color: "#624E67", fontWeight: "700" },
+  authCard: { flex: 1, padding: 28, justifyContent: "center" },
+  authCardTitle: { color: "#49384F", fontSize: 26, fontWeight: "900" },
+  authCardSubtitle: { color: "#837486", lineHeight: 21, marginTop: 5 },
+  authFields: { gap: 12, marginTop: 22, marginBottom: 14 },
+  authLinks: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    justifyContent: "space-between",
+    gap: 4,
+    marginTop: 8,
+  },
   center: {
     flex: 1,
     backgroundColor: "#FCF7FB",
@@ -6586,11 +6839,12 @@ const styles = StyleSheet.create({
     gap: 14,
   },
   header: {
-    backgroundColor: "#FFFDFE",
+    overflow: "hidden",
+    backgroundColor: "#F1E3F4",
     borderWidth: 1,
     borderColor: "#EADFEB",
     borderRadius: 24,
-    padding: 18,
+    padding: 22,
     marginBottom: 18,
     shadowColor: "#795A86",
     shadowOffset: { width: 0, height: 6 },
@@ -6598,13 +6852,25 @@ const styles = StyleSheet.create({
     shadowRadius: 18,
     elevation: 2,
   },
+  headerGlow: {
+    position: "absolute",
+    width: 210,
+    height: 210,
+    borderRadius: 105,
+    right: -70,
+    top: -120,
+    backgroundColor: "#F9DDE9",
+    opacity: 0.82,
+  },
   headerCompact: { padding: 16 },
   headerTopRow: {
+    width: "100%",
     flexDirection: "row",
     alignItems: "flex-start",
     justifyContent: "space-between",
     gap: 12,
   },
+  headerTopRowMobile: { flexWrap: "wrap" },
   headerIdentity: { flex: 1, minWidth: 0 },
   brand: { fontSize: 29, fontWeight: "800", color: "#49384F" },
   subtitle: { fontSize: 17, color: "#7D6E82", marginBottom: 14 },
@@ -6627,12 +6893,15 @@ const styles = StyleSheet.create({
   realtimeStatus: { color: "#7D6E82", fontSize: 12 },
   offlineQueueStatus: { color: "#A36B54", fontSize: 12, marginTop: 4 },
   logoutButton: {
+    flexShrink: 0,
+    zIndex: 2,
     minHeight: 40,
     justifyContent: "center",
     paddingHorizontal: 13,
     borderRadius: 14,
     backgroundColor: "#FAEDF3",
   },
+  logoutButtonMobile: { minWidth: 72, alignItems: "center" },
   logoutText: { color: "#8D5A78", fontWeight: "800" },
   headerActionButton: {
     minHeight: 42,
@@ -6666,30 +6935,101 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: "800",
     letterSpacing: 1.2,
-    marginBottom: 8,
+    marginBottom: 3,
+  },
+  quickAccessPanel: {
+    backgroundColor: "#FFFDFE",
+    borderWidth: 1,
+    borderColor: "#EADFEB",
+    borderRadius: 22,
+    padding: 16,
+    marginBottom: 16,
+  },
+  panelHeadingRow: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+    marginBottom: 13,
+  },
+  panelHeading: { color: "#49384F", fontSize: 16, fontWeight: "800" },
+  primaryNavigationPanel: {
+    backgroundColor: "#FFFDFE",
+    borderWidth: 1,
+    borderColor: "#EADFEB",
+    borderRadius: 22,
+    padding: 16,
+    marginBottom: 16,
   },
   tabs: {
     flexDirection: "row",
     flexWrap: "wrap",
     gap: 8,
-    marginBottom: 18,
+    marginTop: 10,
+    marginBottom: 14,
   },
   tab: {
     minHeight: 44,
     minWidth: 94,
     flexGrow: 1,
+    flexDirection: "row",
     justifyContent: "center",
     alignItems: "center",
+    gap: 8,
     paddingHorizontal: 16,
     paddingVertical: 10,
     borderRadius: 17,
-    backgroundColor: "#F3EBF3",
+    backgroundColor: "#F7F1F7",
     borderWidth: 1,
     borderColor: "#EDE2EE",
   },
   activeTab: { backgroundColor: "#E7D7F2", borderColor: "#CDB3DF" },
+  tabIcon: { color: "#9A879D", fontSize: 16, fontWeight: "900" },
+  activeTabIcon: { color: "#76518D" },
   tabText: { color: "#6F6273", fontWeight: "600" },
   activeTabText: { color: "#634978", fontWeight: "800" },
+  workspacePanel: {
+    flex: 1,
+    minHeight: 260,
+    borderRadius: 24,
+    backgroundColor: "#FCF9FC",
+    borderWidth: 1,
+    borderColor: "#EADFEB",
+    padding: 16,
+  },
+  mobileCreateButton: { marginBottom: 12, borderRadius: 16 },
+  mobileTabBar: {
+    position: "absolute",
+    left: 10,
+    right: 10,
+    bottom: 8,
+    minHeight: 68,
+    flexDirection: "row",
+    alignItems: "center",
+    padding: 6,
+    borderRadius: 22,
+    backgroundColor: "#FFFDFE",
+    borderWidth: 1,
+    borderColor: "#E2D5E5",
+    shadowColor: "#5F4668",
+    shadowOffset: { width: 0, height: -4 },
+    shadowOpacity: 0.13,
+    shadowRadius: 16,
+    elevation: 10,
+    zIndex: 30,
+  },
+  mobileTab: {
+    flex: 1,
+    minHeight: 54,
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 2,
+    borderRadius: 16,
+  },
+  mobileTabActive: { backgroundColor: "#EADBF3" },
+  mobileTabIcon: { color: "#9A879D", fontSize: 17, fontWeight: "900" },
+  mobileTabIconActive: { color: "#76518D" },
+  mobileTabText: { color: "#817284", fontSize: 10, fontWeight: "700" },
+  mobileTabTextActive: { color: "#604668", fontWeight: "900" },
   composer: { flexDirection: "row", gap: 10, marginBottom: 12 },
   card: {
     backgroundColor: "#FFFDFE",
@@ -7936,22 +8276,30 @@ const styles = StyleSheet.create({
   expiryActionText: { fontWeight: "800", color: "#A3523F" },
   secondaryAccess: {
     flexDirection: "row",
-    flexWrap: "wrap",
     gap: 8,
-    marginBottom: 20,
+    marginBottom: 0,
+    paddingRight: 4,
   },
   secondaryAccessButton: {
     minHeight: 44,
-    minWidth: 112,
-    flexGrow: 1,
-    justifyContent: "center",
+    width: 152,
+    flexDirection: "row",
+    justifyContent: "flex-start",
     alignItems: "center",
+    gap: 8,
     paddingHorizontal: 14,
     paddingVertical: 9,
     borderRadius: 16,
-    backgroundColor: "#F5E7EF",
+    backgroundColor: "#F8EFF4",
     borderWidth: 1,
     borderColor: "#EBDCE7",
+  },
+  secondaryAccessIcon: {
+    width: 24,
+    color: "#9A6E91",
+    fontSize: 17,
+    fontWeight: "900",
+    textAlign: "center",
   },
   secondaryAccessWarning: {
     backgroundColor: "#F8DFE6",

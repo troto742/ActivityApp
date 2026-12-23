@@ -19,11 +19,15 @@ test("una persona crea su cuenta y hogar y puede volver a entrar", async ({
   await page.getByLabel("Nombre del hogar").fill(homeName);
   await page.getByRole("button", { name: "Crear hogar", exact: true }).click();
 
+  await page.setViewportSize({ width: 390, height: 844 });
   await expect(page.getByRole("heading", { name: homeName })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Cerrar sesión" })).toBeVisible();
-  await page.getByRole("button", { name: "Cerrar sesión" }).click();
+  const logoutButton = page.getByRole("button", { name: "Cerrar sesión" });
+  await expect(logoutButton).toBeVisible();
+  await logoutButton.click();
 
-  await expect(page.getByRole("heading", { name: "Home Manager" })).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "Tu hogar, más fácil de cuidar." }),
+  ).toBeVisible();
   await page.getByLabel("Correo electrónico", { exact: true }).fill(email);
   await page.getByLabel("Contraseña", { exact: true }).fill(password);
   await page.getByRole("button", { name: "Entrar" }).click();
