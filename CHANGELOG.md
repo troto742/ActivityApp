@@ -50,6 +50,8 @@ Este documento recoge los cambios relevantes de Home Manager. Se mantiene siguie
 
 ### Corregido
 
+- Los nombres largos de las listas de compra dejan espacio para pulsar las acciones en Android.
+
 - La app avisa si el servidor aún no admite rutinas o aplazamientos con fecha, antes de enviar cambios que una API anterior guardaría incompletos.
 
 - Las pestañas móviles reservan su propio espacio y respetan la zona segura del teléfono, incluidos los botones y gestos de navegación del sistema.

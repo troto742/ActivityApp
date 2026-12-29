@@ -3974,7 +3974,8 @@ function ShoppingBoard({
     <>
       <ScrollView contentContainerStyle={{ gap: 14, paddingBottom: 40 }}>
         {!!shoppingNotice && <Text accessibilityLiveRegion="polite" style={styles.panelMeta}>{shoppingNotice}</Text>}
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.secondaryAccess}>
+        <ScrollView horizontal showsHorizontalScrollIndicator={false}
+          style={styles.shoppingListSelector} contentContainerStyle={styles.secondaryAccess}>
           {lists.map((list) => (
             <Pressable key={list.id} accessibilityRole="button" accessibilityLabel={`Ver lista ${list.name}`}
               aria-selected={list.id === selectedList?.id}
@@ -3987,14 +3988,14 @@ function ShoppingBoard({
         </ScrollView>
         {[selectedList].filter((list): list is ShoppingListItem => !!list).map((list) => (
           <View key={list.id} style={styles.card}>
-            <View style={styles.inventoryHeader}>
-              <View style={{ flex: 1 }}>
+            <View style={[styles.shoppingListHeader, showShoppingColumns && styles.inventoryHeader]}>
+              <View style={showShoppingColumns ? { flex: 1, minWidth: 0 } : undefined}>
                 <Text style={styles.cardTitle}>{list.name}</Text>
                 <Text style={styles.muted}>
                   {list.items.filter((item) => !item.isPurchased).length} pendientes · {list.items.filter((item) => item.isPurchased && !item.isReceived).length} por recibir
                 </Text>
               </View>
-              <View style={styles.shoppingListActions}>
+              <View style={[styles.shoppingListActions, showShoppingColumns && styles.shoppingListActionsWide]}>
                 <Pressable
                   accessibilityRole="button"
                   accessibilityLabel={`Añadir producto a ${list.name}`}
@@ -9103,12 +9104,14 @@ const styles = StyleSheet.create({
     backgroundColor: "#E1EFE6",
   },
   smallPrimaryText: { fontWeight: "700", color: "#2E6B4E" },
+  shoppingListSelector: { flexGrow: 0, flexShrink: 0 },
+  shoppingListHeader: { gap: 8, marginBottom: 8 },
   shoppingListActions: {
     flexDirection: "row",
     flexWrap: "wrap",
-    justifyContent: "flex-end",
     gap: 7,
   },
+  shoppingListActionsWide: { justifyContent: "flex-end", flexShrink: 0 },
   shoppingListDeleteButton: {
     minHeight: 44,
     justifyContent: "center",

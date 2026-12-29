@@ -113,7 +113,9 @@ test("una persona crea su cuenta y hogar y puede volver a entrar", async ({
     await page.getByRole("button", { name: item, exact: true }).click();
   }
   await page.getByRole("button", { name: "Cerrar selector de compras", exact: true }).click();
-  await page.getByRole("button", { name: "Repetir lista Compra semanal", exact: true }).click();
+  const repeatList = page.getByRole("button", { name: "Repetir lista Compra semanal", exact: true });
+  await expect(repeatList).toBeInViewport({ ratio: 1 });
+  await repeatList.click();
   await page.getByRole("button", { name: "Quitar lo que ya tengo (1)", exact: true }).click();
   await page.getByRole("textbox", { name: /^Cantidad de Leche, fila/ }).fill("3");
   await page.getByRole("textbox", { name: "Nombre de la nueva lista" }).fill("Compra ajustada");
