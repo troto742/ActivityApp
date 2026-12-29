@@ -6,6 +6,9 @@ Este documento recoge los cambios relevantes de Home Manager. Se mantiene siguie
 
 ### Añadido
 
+- Borradores para repetir listas anteriores y reponer mínimos de inventario. Se pueden excluir artículos, consultar el stock compatible y ajustar cantidades antes de guardar una lista completa.
+- Recetas base de dos raciones con ingredientes, cantidades y preparación para todos los platos sugeridos. Se pueden editar y vincular al menú.
+
 - Pantalla Hoy con tareas vencidas y pendientes, agenda y menú del día. Permite completar o aplazar a mañana desde la misma lista.
 - Rutinas diarias, semanales y quincenales con una próxima tarea por rutina, listas de comprobación reutilizadas y opción de dejar de repetir.
 
@@ -27,6 +30,9 @@ Este documento recoge los cambios relevantes de Home Manager. Se mantiene siguie
 - Selección de recetas al planificar una comida, con vista previa de ingredientes y datos de preparación.
 
 ### Cambiado
+
+- Compras abre una lista a la vez y separa los artículos pendientes, por recibir y recibidos. Marcar como comprado requiere un toque y el precio se anota aparte.
+- Inventario permite sumar o restar una unidad directamente, abrir el ajuste detallado en «Más» y preparar una compra de reposición.
 
 - Paleta cálida de crema, arena y verde salvia con terracota para avisos, aplicada también al arranque y a los controles móviles.
 

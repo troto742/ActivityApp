@@ -755,6 +755,9 @@ namespace HomeManager.Api.Migrations
                     b.Property<Guid>("CreatedById")
                         .HasColumnType("uuid");
 
+                    b.Property<string>("CreationKey")
+                        .HasColumnType("text");
+
                     b.Property<Guid>("HomeId")
                         .HasColumnType("uuid");
 
@@ -765,6 +768,9 @@ namespace HomeManager.Api.Migrations
                     b.HasKey("Id");
 
                     b.HasIndex("HomeId");
+
+                    b.HasIndex("HomeId", "CreationKey")
+                        .IsUnique();
 
                     b.ToTable("ShoppingLists");
                 });

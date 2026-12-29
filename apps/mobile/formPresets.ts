@@ -1,4 +1,3 @@
-import type { MealSlotType } from "./mealPlanner";
 import { shoppingFoodPresets } from "./shoppingPresets";
 
 export const commonUnits = ["unidad", "kg", "g", "L", "ml", "paquete", "caja", "botella", "lata", "cucharada", "cucharadita", "taza"];
@@ -10,12 +9,6 @@ export const shoppingListNames = ["Compra semanal", "Supermercado", "Frutería",
 export const commonIssues = ["Fuga de agua", "Desagüe atascado", "Luz que no funciona", "Enchufe averiado", "Electrodoméstico averiado", "Puerta o ventana atascada", "Humedad", "Problema de Internet"];
 export const documentTitles = ["Seguro del hogar", "Contrato de alquiler", "Factura de luz", "Factura de agua", "Factura de gas", "Garantía", "Manual de instrucciones", "Recibo de comunidad"];
 
-export const commonMeals: Record<MealSlotType, readonly string[]> = {
-  Breakfast: ["Tostadas con tomate", "Yogur con fruta", "Avena con plátano", "Huevos revueltos", "Tostadas con aguacate"],
-  Lunch: ["Lentejas estofadas", "Arroz con verduras", "Pasta con tomate", "Pollo al horno", "Ensalada de garbanzos", "Merluza con patatas"],
-  Snack: ["Fruta y yogur", "Bocadillo", "Tostada con queso", "Frutos secos", "Batido de plátano"],
-  Dinner: ["Tortilla de patatas", "Crema de verduras", "Sopa", "Ensalada completa", "Pescado a la plancha", "Verduras al horno"],
-};
 
 const nonFoodCategories: Record<string, string> = {
   "Limpieza del hogar": "Limpieza",

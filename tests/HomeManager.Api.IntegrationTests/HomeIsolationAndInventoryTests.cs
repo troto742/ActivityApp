@@ -9,6 +9,80 @@ namespace HomeManager.Api.IntegrationTests;
 public sealed class HomeIsolationAndInventoryTests(ApiFixture fixture)
 {
     [Fact]
+    public async Task ShoppingBatch_CopiesEditedRowsOnceAndLeavesStockAndSourceIntact()
+    {
+        var account = await CreateUserAndHome("shopping-copy");
+        var outsider = await CreateUserAndHome("shopping-copy-outsider");
+        var root = $"/api/homes/{account.HomeId}";
+        var product = await ReadShoppingResult(await Send(account.Token, HttpMethod.Post, $"{root}/products",
+            new { name = "Leche", quantity = 5, unit = "L", minimumQuantity = 2 }));
+        var productId = product.GetProperty("id").GetGuid();
+        var list = await ReadShoppingResult(await Send(account.Token, HttpMethod.Post, $"{root}/shopping-lists", new { name = "Original" }));
+        var sourceId = list.GetProperty("id").GetGuid();
+        var first = await ReadShoppingResult(await Send(account.Token, HttpMethod.Post, $"{root}/shopping-lists/{sourceId}/items",
+            new { name = "Leche", quantity = 1, unit = "L", productId }));
+        var itemId = first.GetProperty("id").GetGuid();
+        (await Send(account.Token, HttpMethod.Post, $"{root}/shopping-lists/{sourceId}/items",
+            new { name = "Pan", quantity = 2, unit = "unidad" })).EnsureSuccessStatusCode();
+        (await Send(account.Token, HttpMethod.Patch, $"{root}/shopping-lists/{sourceId}/items/{itemId}",
+            new { isPurchased = true, actualPrice = 2.5m })).EnsureSuccessStatusCode();
+
+        var body = new { name = "Copia revisada", idempotencyKey = "weekly-copy", sourceListId = sourceId, items = new[] { new { id = itemId, quantity = 3.5m } } };
+        var batch = $"{root}/shopping-lists/batch";
+        Assert.Equal(HttpStatusCode.Forbidden, (await Send(outsider.Token, HttpMethod.Post, batch, body)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await Send(outsider.Token, HttpMethod.Post, $"/api/homes/{outsider.HomeId}/shopping-lists/batch", body)).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await Send(account.Token, HttpMethod.Post, batch,
+            new { name = "No guardar a medias", idempotencyKey = "bad-copy", sourceListId = sourceId, items = new[] { new { id = itemId, quantity = 1m }, new { id = Guid.NewGuid(), quantity = 2m } } })).StatusCode);
+        var results = await Task.WhenAll(Send(account.Token, HttpMethod.Post, batch, body), Send(account.Token, HttpMethod.Post, batch, body));
+        var copyId = (await ReadShoppingResult(results[0])).GetProperty("id").GetGuid();
+        Assert.Equal(copyId, (await ReadShoppingResult(results[1])).GetProperty("id").GetGuid());
+        var all = await ReadShoppingResult(await Send(account.Token, HttpMethod.Get, $"{root}/shopping-lists"));
+        Assert.Equal(2, all.GetArrayLength());
+        var original = Assert.Single(all.EnumerateArray(), entry => entry.GetProperty("id").GetGuid() == sourceId);
+        Assert.Equal(2, original.GetProperty("items").GetArrayLength());
+        var copy = Assert.Single(all.EnumerateArray(), entry => entry.GetProperty("id").GetGuid() == copyId);
+        var item = Assert.Single(copy.GetProperty("items").EnumerateArray());
+        Assert.Equal(3.5m, item.GetProperty("quantity").GetDecimal());
+        Assert.Equal(productId, item.GetProperty("productId").GetGuid());
+        Assert.False(item.GetProperty("isPurchased").GetBoolean());
+        Assert.False(item.GetProperty("isReceived").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, item.GetProperty("actualPrice").ValueKind);
+        var inventory = await ReadShoppingResult(await Send(account.Token, HttpMethod.Get, $"{root}/products"));
+        Assert.Equal(5m, Assert.Single(inventory.EnumerateArray()).GetProperty("quantity").GetDecimal());
+    }
+
+    [Fact]
+    public async Task MealBaseRecipe_ReusesTheSavedRecipeWithinTheHome()
+    {
+        var account = await CreateUserAndHome("meal-template");
+        var root = $"/api/homes/{account.HomeId}";
+        var meal = new
+        {
+            title = "Tortilla de patatas", mealType = "Dinner", plannedFor = "2026-12-29",
+            baseRecipe = new
+            {
+                name = "Tortilla de patatas", servings = 2, preparationMinutes = 35, description = "Cuajar la tortilla.",
+                ingredients = new[] { new { name = "Patatas", quantity = 400, unit = "g" }, new { name = "Huevos", quantity = 4, unit = "unidad" } },
+            },
+        };
+        var first = await ReadShoppingResult(await Send(account.Token, HttpMethod.Post, $"{root}/meals", meal));
+        var second = await ReadShoppingResult(await Send(account.Token, HttpMethod.Post, $"{root}/meals", meal));
+        var recipeId = first.GetProperty("recipeId").GetGuid();
+        Assert.Equal(recipeId, second.GetProperty("recipeId").GetGuid());
+        var recipes = await ReadShoppingResult(await Send(account.Token, HttpMethod.Get, $"{root}/recipes"));
+        var recipe = Assert.Single(recipes.EnumerateArray());
+        Assert.Equal(recipeId, recipe.GetProperty("id").GetGuid());
+        Assert.Equal(2, recipe.GetProperty("servings").GetInt32());
+        Assert.Equal(2, recipe.GetProperty("ingredients").GetArrayLength());
+    }
+
+    private static async Task<JsonElement> ReadShoppingResult(HttpResponseMessage response)
+    {
+        response.EnsureSuccessStatusCode();
+        return await response.Content.ReadFromJsonAsync<JsonElement>();
+    }
+
+    [Fact]
     public async Task Products_AreIsolatedBetweenHomes()
     {
         var first = await CreateUserAndHome("isolation-a");

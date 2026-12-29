@@ -40,7 +40,13 @@ public class RecipeIngredient{public Guid Id{get;set;}=Guid.NewGuid();public Gui
 public class Product:HomeEntity{public string Name{get;set;}="";public string Category{get;set;}="Otros";public decimal Quantity{get;set;}public string Unit{get;set;}="unit";public decimal MinimumQuantity{get;set;}public string? Location{get;set;}public string? Barcode{get;set;}public List<InventoryBatch> Batches{get;set;}=[];}
 public class InventoryBatch:HomeEntity{public Guid ProductId{get;set;}public Product Product{get;set;}=null!;public decimal Quantity{get;set;}public DateOnly ExpiresOn{get;set;}public string? LotCode{get;set;}public string? Location{get;set;}public string IdempotencyKey{get;set;}="";}
 public class InventoryMovement:HomeEntity{public Guid ProductId{get;set;}public decimal QuantityDelta{get;set;}public decimal ResultingQuantity{get;set;}public string Reason{get;set;}="Adjustment";public string IdempotencyKey{get;set;}="";}
-public class ShoppingList:HomeEntity{public string Name{get;set;}="";public List<ShoppingListItem> Items{get;set;}=[];}
+[Index(nameof(HomeId), nameof(CreationKey), IsUnique = true)]
+public class ShoppingList : HomeEntity
+{
+    public string Name { get; set; } = "";
+    public string? CreationKey { get; set; }
+    public List<ShoppingListItem> Items { get; set; } = [];
+}
 public class ShoppingListItem{public Guid Id{get;set;}=Guid.NewGuid();public Guid ShoppingListId{get;set;}public ShoppingList ShoppingList{get;set;}=null!;public Guid? ProductId{get;set;}public string Name{get;set;}="";public decimal Quantity{get;set;}=1;public string Unit{get;set;}="unidad";public bool IsPurchased{get;set;}public bool IsReceived{get;set;}public Guid AddedById{get;set;}public decimal? ActualPrice{get;set;}}
 public class BudgetEntry:HomeEntity{public string Type{get;set;}="Expense";public string Category{get;set;}="Otros gastos";public string Description{get;set;}="";public decimal Amount{get;set;}public DateOnly OccurredOn{get;set;}public string? Notes{get;set;}public Guid? ShoppingListItemId{get;set;}public ShoppingListItem? ShoppingListItem{get;set;}}
 public class HouseholdIssue:HomeEntity{public string Title{get;set;}="";public string? Description{get;set;}public string? Location{get;set;}public string Priority{get;set;}="Normal";public string Status{get;set;}="Pending";public Guid? AssignedUserId{get;set;}public Guid? LinkedTaskId{get;set;}public DateTimeOffset? ResolvedAt{get;set;}public List<IssueAttachment> Attachments{get;set;}=[];}

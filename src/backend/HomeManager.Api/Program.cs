@@ -783,27 +783,10 @@ secured.MapGet("/homes/{homeId:guid}/meals", async (Guid homeId, ClaimsPrincipal
     if(!await IsMember(db,homeId,p.UserId()))return Results.Forbid();
     return Results.Ok(await db.Meals.AsNoTracking().Where(x=>x.HomeId==homeId).OrderBy(x=>x.PlannedFor).ThenBy(x=>x.MealType).Select(x=>new{x.Id,x.Title,x.MealType,x.PlannedFor,x.RecipeId,x.CreatedById,x.CreatedAt}).ToListAsync());
 });
-secured.MapPost("/homes/{homeId:guid}/meals", async (Guid homeId, CreateMealRequest input, ClaimsPrincipal p, AppDbContext db) =>
-{
-    if(!await IsMember(db,homeId,p.UserId()))return Results.Forbid();
-    var title=input.Title?.Trim()??"";var mealType=NormalizeMealType(input.MealType);
-    if(title.Length is < 1 or > 120)return Results.BadRequest(new{message="El nombre de la comida debe tener entre 1 y 120 caracteres."});
-    if(mealType is null)return Results.BadRequest(new{message="El tipo debe ser desayuno, almuerzo, merienda o cena."});
-    if(input.RecipeId is not null&&!await db.Recipes.AnyAsync(x=>x.Id==input.RecipeId&&x.HomeId==homeId))return Results.BadRequest(new{message="La receta no pertenece al hogar."});
-    var meal=new MealPlanEntry{HomeId=homeId,CreatedById=p.UserId(),Title=title,MealType=mealType,PlannedFor=input.PlannedFor,RecipeId=input.RecipeId};db.Meals.Add(meal);await db.SaveChangesAsync();
-    return Results.Created($"/api/homes/{homeId}/meals/{meal.Id}",new{meal.Id,meal.Title,meal.MealType,meal.PlannedFor,meal.RecipeId,meal.CreatedById,meal.CreatedAt});
-});
-secured.MapPatch("/homes/{homeId:guid}/meals/{mealId:guid}", async (Guid homeId, Guid mealId, CreateMealRequest input, ClaimsPrincipal p, AppDbContext db) =>
-{
-    if(!await IsMember(db,homeId,p.UserId()))return Results.Forbid();
-    var meal=await db.Meals.SingleOrDefaultAsync(x=>x.Id==mealId&&x.HomeId==homeId);if(meal is null)return Results.NotFound();
-    var title=input.Title?.Trim()??"";var mealType=NormalizeMealType(input.MealType);
-    if(title.Length is < 1 or > 120)return Results.BadRequest(new{message="El nombre de la comida debe tener entre 1 y 120 caracteres."});
-    if(mealType is null)return Results.BadRequest(new{message="El tipo debe ser desayuno, almuerzo, merienda o cena."});
-    if(input.RecipeId is not null&&!await db.Recipes.AnyAsync(x=>x.Id==input.RecipeId&&x.HomeId==homeId))return Results.BadRequest(new{message="La receta no pertenece al hogar."});
-    meal.Title=title;meal.MealType=mealType;meal.PlannedFor=input.PlannedFor;meal.RecipeId=input.RecipeId;await db.SaveChangesAsync();
-    return Results.Ok(new{meal.Id,meal.Title,meal.MealType,meal.PlannedFor,meal.RecipeId,meal.CreatedById,meal.CreatedAt});
-});
+secured.MapPost("/homes/{homeId:guid}/meals", (Guid homeId, CreateMealRequest input, ClaimsPrincipal p, AppDbContext db) =>
+    SaveMeal(db, homeId, p.UserId(), null, input));
+secured.MapPatch("/homes/{homeId:guid}/meals/{mealId:guid}", (Guid homeId, Guid mealId, CreateMealRequest input, ClaimsPrincipal p, AppDbContext db) =>
+    SaveMeal(db, homeId, p.UserId(), mealId, input));
 secured.MapDelete("/homes/{homeId:guid}/meals/{mealId:guid}", async (Guid homeId, Guid mealId, ClaimsPrincipal p, AppDbContext db) =>
 {
     if(!await IsMember(db,homeId,p.UserId()))return Results.Forbid();
@@ -1012,6 +995,67 @@ secured.MapGet("/homes/{homeId:guid}/alerts", async (Guid homeId, int? days, Cla
 });
 secured.MapGet("/homes/{homeId:guid}/shopping-lists", async (Guid homeId, ClaimsPrincipal p, AppDbContext db) => { if(!await IsMember(db,homeId,p.UserId()))return Results.Forbid();return Results.Ok(await db.ShoppingLists.Where(x=>x.HomeId==homeId).OrderByDescending(x=>x.CreatedAt).Select(x=>new{x.Id,x.HomeId,x.Name,x.CreatedAt,items=x.Items.Select(i=>new{i.Id,i.ProductId,i.Name,i.Quantity,i.Unit,i.IsPurchased,i.IsReceived,i.AddedById,i.ActualPrice}).ToList()}).ToListAsync()); });
 secured.MapPost("/homes/{homeId:guid}/shopping-lists", async (Guid homeId, CreateShoppingListRequest input, ClaimsPrincipal p, AppDbContext db) => { if(!await IsMember(db,homeId,p.UserId()))return Results.Forbid();var list=new ShoppingList{HomeId=homeId,CreatedById=p.UserId(),Name=input.Name.Trim()};db.ShoppingLists.Add(list);await db.SaveChangesAsync();return Results.Created($"/api/homes/{homeId}/shopping-lists/{list.Id}",list); });
+secured.MapPost("/homes/{homeId:guid}/shopping-lists/batch", async (Guid homeId, ShoppingBatchRequest input, ClaimsPrincipal p, AppDbContext db) =>
+{
+    var userId = p.UserId();
+    if (!await IsMember(db, homeId, userId)) return Results.Forbid();
+    var name = input.Name?.Trim() ?? "";
+    var key = input.IdempotencyKey?.Trim() ?? "";
+    if (name.Length is < 1 or > 120 || key.Length is < 1 or > 100)
+        return Results.BadRequest(new { message = "Indica un nombre válido para la lista." });
+    if (input.Items is not { Length: > 0 and <= 1000 } ||
+        input.Items.Any(row => row is null || row.Quantity is <= 0 or > 100_000) ||
+        input.Items.Select(row => row.Id).Distinct().Count() != input.Items.Length)
+        return Results.BadRequest(new { message = "Selecciona productos distintos con cantidades mayores que cero." });
+
+    await using var transaction = await db.Database.BeginTransactionAsync();
+    // Serializes repeated submissions for a household without exposing data across homes.
+    await db.Database.ExecuteSqlInterpolatedAsync($"SELECT 1 FROM \"Homes\" WHERE \"Id\" = {homeId} FOR UPDATE");
+    var existing = await db.ShoppingLists.AsNoTracking().Where(list => list.HomeId == homeId && list.CreationKey == key)
+        .Select(list => new { list.Id, list.Name }).SingleOrDefaultAsync();
+    if (existing is not null) return Results.Ok(existing);
+
+    var ids = input.Items.Select(row => row.Id).ToArray();
+    Dictionary<Guid, ShoppingBatchProduct> products;
+    if (input.SourceListId is { } sourceId)
+    {
+        if (!await db.ShoppingLists.AnyAsync(list => list.HomeId == homeId && list.Id == sourceId))
+            return Results.NotFound(new { message = "No se encontró la lista anterior." });
+        products = await db.ShoppingListItems.AsNoTracking()
+            .Where(item => item.ShoppingList.HomeId == homeId && item.ShoppingListId == sourceId && ids.Contains(item.Id))
+            .Select(item => new ShoppingBatchProduct(item.Id, item.ProductId, item.Name, item.Unit))
+            .ToDictionaryAsync(item => item.Id);
+    }
+    else
+    {
+        products = await db.Products.AsNoTracking().Where(product => product.HomeId == homeId && ids.Contains(product.Id))
+            .Select(product => new ShoppingBatchProduct(product.Id, product.Id, product.Name, product.Unit))
+            .ToDictionaryAsync(product => product.Id);
+    }
+    if (products.Count != ids.Length)
+        return Results.Conflict(new { message = "Los productos cambiaron. Abre otra vez el borrador para revisarlo." });
+
+    var list = new ShoppingList
+    {
+        HomeId = homeId,
+        Name = name,
+        CreatedById = userId,
+        CreationKey = key,
+        Items = input.Items.Select(row =>
+        {
+            var product = products[row.Id];
+            return new ShoppingListItem
+            {
+                Name = product.Name, Unit = product.Unit, Quantity = row.Quantity,
+                ProductId = product.ProductId, AddedById = userId,
+            };
+        }).ToList(),
+    };
+    db.ShoppingLists.Add(list);
+    await db.SaveChangesAsync();
+    await transaction.CommitAsync();
+    return Results.Created($"/api/homes/{homeId}/shopping-lists/{list.Id}", new { list.Id, list.Name });
+});
 secured.MapDelete("/homes/{homeId:guid}/shopping-lists/{listId:guid}", async (Guid homeId, Guid listId, ClaimsPrincipal p, AppDbContext db) =>
 {
     if(!await IsMember(db,homeId,p.UserId()))return Results.Forbid();
@@ -1404,7 +1448,7 @@ static string? ValidateRecipe(CreateRecipeRequest input)
     if(input.Servings is < 1 or > 100)return "Las raciones deben estar entre 1 y 100.";
     if(input.PreparationMinutes is < 0 or > 2880)return "El tiempo de preparación debe estar entre 0 y 2880 minutos.";
     if(input.Ingredients is null||input.Ingredients.Length>100)return "La receta no puede tener más de 100 ingredientes.";
-    if(input.Ingredients.Any(x=>string.IsNullOrWhiteSpace(x.Name)||x.Name.Trim().Length>120||x.Quantity<=0||x.Quantity>100000||string.IsNullOrWhiteSpace(x.Unit)||x.Unit.Trim().Length>40))return "Revisa el nombre, la cantidad y la unidad de cada ingrediente.";
+    if(input.Ingredients.Any(x=>x is null||string.IsNullOrWhiteSpace(x.Name)||x.Name.Trim().Length>120||x.Quantity<=0||x.Quantity>100000||string.IsNullOrWhiteSpace(x.Unit)||x.Unit.Trim().Length>40))return "Revisa el nombre, la cantidad y la unidad de cada ingrediente.";
     return null;
 }
 static string? NormalizeMealType(string? value) => value?.Trim().ToLowerInvariant() switch
@@ -1415,6 +1459,59 @@ static string? NormalizeMealType(string? value) => value?.Trim().ToLowerInvarian
     "dinner" or "cena" => "Dinner",
     _ => null
 };
+static async Task<IResult> SaveMeal(AppDbContext db, Guid homeId, Guid userId, Guid? mealId, CreateMealRequest input)
+{
+    if (!await IsMember(db, homeId, userId)) return Results.Forbid();
+    var title = input.Title?.Trim() ?? "";
+    var mealType = NormalizeMealType(input.MealType);
+    if (title.Length is < 1 or > 120) return Results.BadRequest(new { message = "El nombre de la comida debe tener entre 1 y 120 caracteres." });
+    if (mealType is null) return Results.BadRequest(new { message = "El tipo debe ser desayuno, almuerzo, merienda o cena." });
+    if (input.RecipeId is not null && input.BaseRecipe is not null)
+        return Results.BadRequest(new { message = "Elige una receta guardada o una receta base." });
+
+    await using var transaction = input.BaseRecipe is not null ? await db.Database.BeginTransactionAsync() : null;
+    var meal = mealId is { } id
+        ? await db.Meals.SingleOrDefaultAsync(item => item.HomeId == homeId && item.Id == id)
+        : new MealPlanEntry { HomeId = homeId, CreatedById = userId };
+    if (meal is null) return Results.NotFound();
+    var recipeId = input.RecipeId;
+    if (recipeId is not null && !await db.Recipes.AnyAsync(recipe => recipe.HomeId == homeId && recipe.Id == recipeId))
+        return Results.BadRequest(new { message = "La receta no pertenece al hogar." });
+
+    if (input.BaseRecipe is { } template)
+    {
+        var validation = ValidateRecipe(template);
+        if (validation is not null) return Results.BadRequest(new { message = validation });
+        if (template.Ingredients.Length == 0 || template.Ingredients.Any(ingredient => ingredient.ProductId is not null))
+            return Results.BadRequest(new { message = "La receta base necesita ingredientes sin vincular." });
+        await db.Database.ExecuteSqlInterpolatedAsync($"SELECT 1 FROM \"Homes\" WHERE \"Id\" = {homeId} FOR UPDATE");
+        var name = template.Name.Trim();
+        var search = name.ToLowerInvariant();
+        recipeId = await db.Recipes.Where(recipe => recipe.HomeId == homeId && recipe.Name.ToLower() == search && recipe.Ingredients.Any())
+            .OrderBy(recipe => recipe.CreatedAt).ThenBy(recipe => recipe.Id).Select(recipe => (Guid?)recipe.Id).FirstOrDefaultAsync();
+        if (recipeId is null)
+        {
+            var recipe = new Recipe
+            {
+                HomeId = homeId, CreatedById = userId, Name = name,
+                Description = NormalizeOptionalText(template.Description), Servings = template.Servings,
+                PreparationMinutes = template.PreparationMinutes, Ingredients = CreateRecipeIngredients(template),
+            };
+            db.Recipes.Add(recipe);
+            recipeId = recipe.Id;
+        }
+    }
+
+    meal.Title = title;
+    meal.MealType = mealType;
+    meal.PlannedFor = input.PlannedFor;
+    meal.RecipeId = recipeId;
+    if (mealId is null) db.Meals.Add(meal);
+    await db.SaveChangesAsync();
+    if (transaction is not null) await transaction.CommitAsync();
+    var dto = new { meal.Id, meal.Title, meal.MealType, meal.PlannedFor, meal.RecipeId, meal.CreatedById, meal.CreatedAt };
+    return mealId is null ? Results.Created($"/api/homes/{homeId}/meals/{meal.Id}", dto) : Results.Ok(dto);
+}
 static string? NormalizeBarcode(string? value){var barcode=value?.Trim();return string.IsNullOrWhiteSpace(barcode)||barcode.Length>128?null:barcode;}
 static bool SameShoppingText(string left, string right) => string.Equals(left, right, StringComparison.OrdinalIgnoreCase);
 static async Task<IResult> PrepareMenuShopping(AppDbContext db, Guid homeId, Guid userId,
@@ -1665,7 +1762,10 @@ public partial class Program { }
 public record UpdateProductCategoryRequest(string Category);
 public record UpdateProductDetailsRequest(string Name, string? Location, decimal MinimumQuantity, string? Category);
 public record CreatedRefreshToken(string RawToken, RefreshToken Entity); public record RegisterRequest(string Name,string Email,string Password); public record LoginRequest(string Email,string Password); public record RefreshSessionRequest(string RefreshToken); public record PasswordResetRequest(string Email); public record PasswordResetConfirmRequest(string Token,string NewPassword); public record UpdateProfileRequest(string Name,string Email,string CurrentPassword); public record ChangePasswordRequest(string CurrentPassword,string NewPassword); public record DeleteAccountRequest(string Password,string Confirmation); public record CreateHomeRequest(string Name,string? TimeZone); public record InviteRequest(string Email); public record UpdateMemberRoleRequest(string Role); public record PushDeviceRequest(string ExpoPushToken,string Platform); public record CreateReminderRequest(string TargetType,Guid TargetId,DateTimeOffset ScheduledAt,string IdempotencyKey);
-public record TaskBoardTemplateCard(string Title,string? Description,string[] Checklist); public record CreateTaskBoardRequest(string Name,string? Description,string? Template=null); public record AssignTaskBoardRequest(Guid? BoardId); public record CreateTaskRequest(string Title,string? Description,DateTimeOffset? DueAt,string? Priority,Guid? AssignedUserId,string[]? Checklist,Guid? BoardId=null, int? RepeatEveryDays=null, DateOnly? RoutineDate=null, TimeOnly? RoutineTime=null); public record UpdateTaskRequest(string? Title,string? Description,DateTimeOffset? DueAt,string? Priority,string? Status,Guid? AssignedUserId, DateOnly? PostponeTo=null, bool StopRecurrence=false); public record AddChecklistItemRequest(string Title); public record ToggleChecklistItemRequest(bool IsCompleted); public record CreateEventRequest(string Title,DateTimeOffset StartsAt,DateTimeOffset? EndsAt,bool IsPrivate=false); public record CreateMealRequest(string Title,string MealType,DateOnly PlannedFor,Guid? RecipeId=null); public record CreateProductRequest(string Name,decimal Quantity,string Unit,decimal MinimumQuantity,string? Location,string? Barcode=null,string? Category=null); public record AssignBarcodeRequest(string Barcode); public record CreateShoppingListRequest(string Name); public record RecipeIngredientRequest(string Name,decimal Quantity,string Unit,Guid? ProductId); public record CreateRecipeRequest(string Name,string? Description,int Servings,int PreparationMinutes,RecipeIngredientRequest[] Ingredients); public record InventoryMovementRequest(decimal QuantityDelta,string Reason,string IdempotencyKey,bool UseBatches=false); public record CreateInventoryBatchRequest(decimal Quantity,DateOnly ExpiresOn,string? LotCode,string? Location,string IdempotencyKey); public record ConsumeInventoryBatchRequest(decimal Quantity,string IdempotencyKey); public record CreateShoppingItemRequest(string Name,decimal Quantity,string Unit,Guid? ProductId); public record UpdateShoppingItemRequest(bool IsPurchased,decimal? ActualPrice,string? BudgetCategory=null,bool ConfirmReceipt=false,string? Name=null,decimal? Quantity=null,string? Unit=null); public record ReceiveShoppingListRequest(string IdempotencyKey); public record CreateBudgetEntryRequest(string Type,string Category,string Description,decimal Amount,DateOnly OccurredOn,string? Notes); public record CreateIssueRequest(string Title,string? Description,string? Location,string? Priority,Guid? AssignedUserId); public record UpdateIssueRequest(string? Status,Guid? AssignedUserId); public record UpdateDocumentAccessRequest(bool IsPrivate,Guid[] AllowedUserIds);
+public record ShoppingBatchRequest(string Name, string IdempotencyKey, Guid? SourceListId, ShoppingBatchRow[] Items);
+public record ShoppingBatchRow(Guid Id, decimal Quantity);
+internal record ShoppingBatchProduct(Guid Id, Guid? ProductId, string Name, string Unit);
+public record TaskBoardTemplateCard(string Title,string? Description,string[] Checklist); public record CreateTaskBoardRequest(string Name,string? Description,string? Template=null); public record AssignTaskBoardRequest(Guid? BoardId); public record CreateTaskRequest(string Title,string? Description,DateTimeOffset? DueAt,string? Priority,Guid? AssignedUserId,string[]? Checklist,Guid? BoardId=null, int? RepeatEveryDays=null, DateOnly? RoutineDate=null, TimeOnly? RoutineTime=null); public record UpdateTaskRequest(string? Title,string? Description,DateTimeOffset? DueAt,string? Priority,string? Status,Guid? AssignedUserId, DateOnly? PostponeTo=null, bool StopRecurrence=false); public record AddChecklistItemRequest(string Title); public record ToggleChecklistItemRequest(bool IsCompleted); public record CreateEventRequest(string Title,DateTimeOffset StartsAt,DateTimeOffset? EndsAt,bool IsPrivate=false); public record CreateMealRequest(string Title,string MealType,DateOnly PlannedFor,Guid? RecipeId=null,CreateRecipeRequest? BaseRecipe=null); public record CreateProductRequest(string Name,decimal Quantity,string Unit,decimal MinimumQuantity,string? Location,string? Barcode=null,string? Category=null); public record AssignBarcodeRequest(string Barcode); public record CreateShoppingListRequest(string Name); public record RecipeIngredientRequest(string Name,decimal Quantity,string Unit,Guid? ProductId); public record CreateRecipeRequest(string Name,string? Description,int Servings,int PreparationMinutes,RecipeIngredientRequest[] Ingredients); public record InventoryMovementRequest(decimal QuantityDelta,string Reason,string IdempotencyKey,bool UseBatches=false); public record CreateInventoryBatchRequest(decimal Quantity,DateOnly ExpiresOn,string? LotCode,string? Location,string IdempotencyKey); public record ConsumeInventoryBatchRequest(decimal Quantity,string IdempotencyKey); public record CreateShoppingItemRequest(string Name,decimal Quantity,string Unit,Guid? ProductId); public record UpdateShoppingItemRequest(bool IsPurchased,decimal? ActualPrice,string? BudgetCategory=null,bool ConfirmReceipt=false,string? Name=null,decimal? Quantity=null,string? Unit=null); public record ReceiveShoppingListRequest(string IdempotencyKey); public record CreateBudgetEntryRequest(string Type,string Category,string Description,decimal Amount,DateOnly OccurredOn,string? Notes); public record CreateIssueRequest(string Title,string? Description,string? Location,string? Priority,Guid? AssignedUserId); public record UpdateIssueRequest(string? Status,Guid? AssignedUserId); public record UpdateDocumentAccessRequest(bool IsPrivate,Guid[] AllowedUserIds);
 static class ClaimsExtensions
 {
     public static Guid UserId(this ClaimsPrincipal principal)

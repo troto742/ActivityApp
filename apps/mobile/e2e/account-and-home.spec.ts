@@ -68,6 +68,7 @@ test("una persona crea su cuenta y hogar y puede volver a entrar", async ({
   await page.getByRole("textbox", { name: "Nombre del producto", exact: true }).fill("Harina E2E");
   await page.getByRole("textbox", { name: "Cantidad inicial", exact: true }).fill("1,5");
   await page.getByRole("button", { name: "Crear", exact: true }).click();
+  await page.getByRole("button", { name: "Opciones de Harina E2E" }).click();
   await page.getByRole("button", { name: "Retirar stock de Harina E2E" }).click();
   await page.getByRole("textbox", { name: "Cantidad del ajuste" }).fill("0,5");
   await page.getByRole("button", { name: "Guardar ajuste" }).click();
@@ -81,6 +82,8 @@ test("una persona crea su cuenta y hogar y puede volver a entrar", async ({
   await page.getByRole("textbox", { name: "Buscar en catálogo de productos" }).fill("detergente");
   await page.getByRole("button", { name: "Detergente para ropa", exact: true }).click();
   await expect(page.getByRole("textbox", { name: "Nombre del producto", exact: true })).toHaveValue("Detergente para ropa");
+  await page.getByRole("textbox", { name: "Cantidad inicial", exact: true }).fill("1");
+  await page.getByRole("textbox", { name: "Stock mínimo", exact: true }).fill("1");
   await page.getByRole("button", { name: "Elegir ubicación de inventario" }).click();
   await page.getByRole("button", { name: "Lavadero", exact: true }).click();
   await page.getByRole("button", { name: "Crear", exact: true }).click();
@@ -91,26 +94,48 @@ test("una persona crea su cuenta y hogar y puede volver a entrar", async ({
   await page.getByRole("button", { name: "Añadir plato a Cena", exact: true }).click();
   await page.getByRole("button", { name: "Platos habituales y anteriores" }).click();
   await page.getByRole("button", { name: "Tortilla de patatas", exact: true }).click();
+  await expect(page.getByText("400 g Patatas", { exact: false })).toBeVisible();
   await page.getByRole("button", { name: "Guardar", exact: true }).click();
-  await expect(page.getByText("Tortilla de patatas", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Editar Tortilla de patatas", exact: true })).toBeVisible();
+  await page.getByRole("tab", { name: "Recetas", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Abrir receta Tortilla de patatas" })).toBeVisible();
 
   await shortcuts.click();
   await page.getByRole("button", { name: "Abrir compras", exact: true }).click();
-  for (const listName of ["Compra semanal", "Supermercado"]) {
-    await page.getByRole("button", { name: "Crear lista", exact: true }).click();
-    await page.getByRole("button", { name: "Nombres habituales de listas" }).click();
-    await page.getByRole("button", { name: listName, exact: true }).click();
-    await page.getByRole("button", { name: "Crear", exact: true }).click();
-    await page.getByRole("button", { name: `Añadir producto a ${listName}`, exact: true }).click();
-    if (listName === "Compra semanal") {
-      await page.getByRole("button", { name: "Catálogo de compras" }).click();
-      await page.getByRole("textbox", { name: "Buscar en catálogo de compras" }).fill("Leche");
-    } else {
-      await page.getByRole("button", { name: "Repetir un artículo de tus listas" }).click();
-    }
-    await page.getByRole("button", { name: "Leche", exact: true }).click();
-    await page.getByRole("button", { name: "Cerrar selector de compras", exact: true }).click();
-    const expectedItems = listName === "Compra semanal" ? 1 : 2;
-    await expect(page.getByText("Leche", { exact: true })).toHaveCount(expectedItems);
+  await page.getByRole("button", { name: "Crear lista", exact: true }).click();
+  await page.getByRole("button", { name: "Nombres habituales de listas" }).click();
+  await page.getByRole("button", { name: "Compra semanal", exact: true }).click();
+  await page.getByRole("button", { name: "Crear", exact: true }).click();
+  await page.getByRole("button", { name: "Añadir producto a Compra semanal", exact: true }).click();
+  for (const item of ["Leche", "Detergente para ropa"]) {
+    await page.getByRole("button", { name: "Catálogo de compras" }).click();
+    await page.getByRole("textbox", { name: "Buscar en catálogo de compras" }).fill(item);
+    await page.getByRole("button", { name: item, exact: true }).click();
   }
+  await page.getByRole("button", { name: "Cerrar selector de compras", exact: true }).click();
+  await page.getByRole("button", { name: "Repetir lista Compra semanal", exact: true }).click();
+  await page.getByRole("button", { name: "Quitar lo que ya tengo (1)", exact: true }).click();
+  await page.getByRole("textbox", { name: /^Cantidad de Leche, fila/ }).fill("3");
+  await page.getByRole("textbox", { name: "Nombre de la nueva lista" }).fill("Compra ajustada");
+  await page.getByRole("button", { name: "Guardar nueva lista", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Añadir producto a Compra ajustada", exact: true })).toBeVisible();
+  await expect(page.getByText("3 unidad", { exact: true })).toBeVisible();
+  await expect(page.getByText("Detergente para ropa", { exact: true })).toHaveCount(0);
+
+  await page.getByRole("button", { name: "Marcar Leche como comprado", exact: true }).click();
+  await expect(page.getByText("Nada pendiente de comprar.", { exact: true })).toBeVisible();
+  await page.getByRole("tab", { name: "Por recibir", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Anotar precio de Leche" })).toBeVisible();
+  await page.getByRole("button", { name: "Confirmar entrada en casa" }).click();
+  await page.getByRole("tab", { name: "Recibidos", exact: true }).click();
+  await expect(page.getByText("Leche", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Ver lista Compra semanal", exact: true }).click();
+  await expect(page.getByText("Detergente para ropa", { exact: true })).toBeVisible();
+
+  await page.getByRole("tab", { name: "Inventario", exact: true }).click();
+  await expect(page.getByText("Leche", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: /^Preparar reposición/ }).click();
+  await expect(page.getByRole("checkbox", { name: /^Incluir Detergente para ropa/ })).toBeVisible();
+  await page.getByRole("button", { name: "Guardar nueva lista", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Añadir producto a Reponer Detergente para ropa" })).toBeVisible();
 });
