@@ -1,5 +1,7 @@
 import { useState } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, TextInput } from "react-native";
+import { commonTimes } from "./formPresets";
+import { distinctChoices, QuickChoices } from "./QuickChoices";
 
 export const customTaskSuggestion = "__other__";
 
@@ -13,12 +15,21 @@ export const commonTaskSuggestions = [
   "Cambiar las sábanas",
   "Ordenar la casa",
   "Regar las plantas",
+  "Pasar la aspiradora",
+  "Fregar el suelo",
+  "Preparar la comida",
+  "Revisar la despensa",
+  "Limpiar la nevera",
+  "Pasear al perro",
+  "Cambiar la arena del gato",
+  "Pagar las facturas",
 ];
 
 export function TaskCreationFields({
   title,
   time,
   taskSuggestion,
+  recentTitles = [],
   onTitle,
   onTime,
   onTaskSuggestion,
@@ -26,6 +37,7 @@ export function TaskCreationFields({
   title: string;
   time: string;
   taskSuggestion: string;
+  recentTitles?: string[];
   onTitle: (value: string) => void;
   onTime: (value: string) => void;
   onTaskSuggestion: (value: string) => void;
@@ -59,7 +71,7 @@ export function TaskCreationFields({
           nestedScrollEnabled
           showsVerticalScrollIndicator
         >
-          {[...commonTaskSuggestions, customTaskSuggestion].map((suggestion) => {
+          {[...distinctChoices([...recentTitles.slice(0, 12), ...commonTaskSuggestions]), customTaskSuggestion].map((suggestion) => {
             const label =
               suggestion === customTaskSuggestion ? "Otra tarea…" : suggestion;
             return (
@@ -99,6 +111,7 @@ export function TaskCreationFields({
       )}
 
       <Text style={styles.label}>Hora</Text>
+      <QuickChoices label="Elegir hora de la tarea" options={commonTimes} value={time} onChoose={onTime} />
       <TextInput
         accessibilityLabel="Hora de la tarea"
         style={[styles.input, !validTime && styles.inputInvalid]}
@@ -117,39 +130,39 @@ const styles = StyleSheet.create({
   label: {
     fontSize: 13,
     fontWeight: "700",
-    color: "#766779",
+    color: "#586455",
     marginTop: 6,
   },
   input: {
     minHeight: 48,
-    backgroundColor: "#FFFDFE",
+    backgroundColor: "#FFFDF7",
     borderWidth: 1,
-    borderColor: "#EADFEB",
+    borderColor: "#DDD8C9",
     borderRadius: 14,
     padding: 14,
     fontSize: 16,
   },
-  inputInvalid: { borderColor: "#C9879B" },
-  hint: { color: "#928395", fontSize: 12, marginTop: -4 },
+  inputInvalid: { borderColor: "#9B5E46" },
+  hint: { color: "#5A6C60", fontSize: 12, marginTop: -4 },
   selectButton: {
     minHeight: 48,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    backgroundColor: "#FFFDFE",
+    backgroundColor: "#FFFDF7",
     borderWidth: 1,
-    borderColor: "#EADFEB",
+    borderColor: "#DDD8C9",
     borderRadius: 14,
     paddingHorizontal: 14,
   },
-  selectButtonText: { flex: 1, color: "#49384F", fontSize: 16 },
-  placeholder: { color: "#9B8D9E" },
-  chevron: { color: "#8665A7", fontSize: 20, marginLeft: 12 },
+  selectButtonText: { flex: 1, color: "#283B32", fontSize: 16 },
+  placeholder: { color: "#5A6C60" },
+  chevron: { color: "#416450", fontSize: 20, marginLeft: 12 },
   options: {
     maxHeight: 228,
-    backgroundColor: "#FFFDFE",
+    backgroundColor: "#FFFDF7",
     borderWidth: 1,
-    borderColor: "#E5D5E8",
+    borderColor: "#E6E2D7",
     borderRadius: 14,
     padding: 6,
   },
@@ -159,6 +172,6 @@ const styles = StyleSheet.create({
     borderRadius: 10,
     paddingHorizontal: 12,
   },
-  optionActive: { backgroundColor: "#EADCF3" },
-  optionText: { color: "#5E4A65", fontWeight: "600" },
+  optionActive: { backgroundColor: "#DEEBDF" },
+  optionText: { color: "#4A6552", fontWeight: "600" },
 });

@@ -898,9 +898,21 @@ namespace HomeManager.Api.Migrations
                     b.Property<Guid>("HomeId")
                         .HasColumnType("uuid");
 
+                    b.Property<Guid?>("PreviousRoutineTaskId")
+                        .HasColumnType("uuid");
+
                     b.Property<string>("Priority")
                         .IsRequired()
                         .HasColumnType("text");
+
+                    b.Property<int?>("RepeatEveryDays")
+                        .HasColumnType("integer");
+
+                    b.Property<DateOnly?>("RoutineDate")
+                        .HasColumnType("date");
+
+                    b.Property<TimeOnly?>("RoutineTime")
+                        .HasColumnType("time without time zone");
 
                     b.Property<string>("Status")
                         .IsRequired()
@@ -915,6 +927,9 @@ namespace HomeManager.Api.Migrations
                     b.HasIndex("BoardId");
 
                     b.HasIndex("HomeId");
+
+                    b.HasIndex("HomeId", "PreviousRoutineTaskId")
+                        .IsUnique();
 
                     b.ToTable("Tasks");
                 });

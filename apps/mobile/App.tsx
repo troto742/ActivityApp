@@ -32,7 +32,6 @@ import {
   Modal,
   Platform,
   Pressable,
-  SafeAreaView,
   Share,
   ScrollView,
   StyleSheet,
@@ -41,6 +40,11 @@ import {
   useWindowDimensions,
   View,
 } from "react-native";
+import {
+  initialWindowMetrics,
+  SafeAreaProvider,
+  SafeAreaView,
+} from "react-native-safe-area-context";
 import { AccessibleButton } from "./AccessibleButton";
 import {
   agendaBoardStatuses,
@@ -50,8 +54,15 @@ import {
 } from "./agendaBoard";
 import { createAuthSessionManager } from "./authSession";
 import { confirmDestructiveAction } from "./confirmation";
+import {
+  commonEvents, commonIssues, commonMeals, commonTimes, commonUnits,
+  documentTitles, homeLocations, pantryIngredients, productPresets, shoppingListNames,
+  stockLocations,
+} from "./formPresets";
 import { HomeSwitcher } from "./HomeSwitcher";
 import { TaskCreationFields } from "./TaskCreationFields";
+import { homeDay, routineOptions, TodayPanel, usableHomeTimeZone, type TodayAction } from "./TodayPanel";
+import { QuickChoices } from "./QuickChoices";
 import {
   getInvitationToken,
   getPasswordResetToken,
@@ -66,6 +77,7 @@ import {
 import { createOfflineQueue } from "./offlineQueue";
 import {
   hasShoppingItem,
+  normalizeShoppingName,
   shoppingFoodPresets,
 } from "./shoppingPresets";
 
@@ -75,8 +87,10 @@ const API =
     ? globalThis.location.origin
     : "https://casa.troto.es");
 const client = new QueryClient();
-type Home = { id: string; name: string; role: string };
+type Home = { id: string; name: string; role: string; timeZone?: string };
 type Kind = "tasks" | "events" | "meals" | "products" | "shopping-lists";
+type HomeTab = Kind | "today";
+const mainTabs = ["today", "events", "tasks", "meals", "products"] as const;
 
 if (Platform.OS !== "web")
   Notifications.setNotificationHandler({
@@ -464,21 +478,21 @@ function Login({ onDone }: { onDone: () => void }) {
     <SafeAreaView style={styles.authPage}>
       <View style={styles.authGlowTop} />
       <View style={styles.authGlowBottom} />
-      <ScrollView contentContainerStyle={styles.authPageScroll}>
+      <ScrollView contentContainerStyle={[styles.authPageScroll, !wideAuth && styles.authPageScrollCompact]}>
         <View style={[styles.authFrame, wideAuth && styles.authFrameWide]}>
-        <View style={[styles.authHero, wideAuth && styles.authHeroWide]}>
+        <View style={[styles.authHero, wideAuth ? styles.authHeroWide : styles.authHeroCompact]}>
           <View style={styles.authBrandMark}>
             <Text style={styles.authBrandMarkText}>⌂</Text>
           </View>
           <Text style={styles.authEyebrow}>HOME MANAGER</Text>
-          <Text style={styles.authHeroTitle} accessibilityRole="header">
+          <Text style={[styles.authHeroTitle, !wideAuth && styles.authHeroTitleCompact]} accessibilityRole="header">
             Tu hogar, más fácil de cuidar.
           </Text>
-          <Text style={styles.authHeroText}>
+          {wideAuth && <Text style={styles.authHeroText}>
             Organiza tareas, comidas, compras e inventario en un mismo lugar,
             compartido con las personas de casa.
-          </Text>
-          <View style={styles.authFeatureList}>
+          </Text>}
+          {wideAuth && <View style={styles.authFeatureList}>
             {[
               "Todo el hogar coordinado",
               "Rutinas y menús a la vista",
@@ -489,9 +503,9 @@ function Login({ onDone }: { onDone: () => void }) {
                 <Text style={styles.authFeatureText}>{feature}</Text>
               </View>
             ))}
-          </View>
+          </View>}
         </View>
-        <View style={styles.authCard}>
+        <View style={[styles.authCard, !wideAuth && styles.authCardCompact]}>
           <Text style={styles.eyebrow}>
             {register ? "NUEVO HOGAR" : "BIENVENIDA"}
           </Text>
@@ -683,6 +697,7 @@ type TaskItem = CalendarItem & {
   priority: string;
   assignedUserId?: string;
   checklist: ChecklistItem[];
+  repeatEveryDays?: number | null;
 };
 type TaskBoardDefinition = {
   id: string;
@@ -1478,6 +1493,25 @@ function toDateKey(date: Date) {
   return `${year}-${month}-${day}`;
 }
 
+function DateChoices({
+  onChoose,
+  presets = [["Hoy", 0], ["Mañana", 1], ["En 7 días", 7]],
+}: {
+  onChoose: (date: string) => void;
+  presets?: readonly (readonly [string, number])[];
+}) {
+  return (
+    <QuickChoices
+      label="Elegir fecha"
+      options={presets.map(([label]) => label)}
+      onChoose={(choice) => {
+        const preset = presets.find(([label]) => label === choice);
+        if (preset) onChoose(shiftMealDate(toDateKey(new Date()), preset[1]));
+      }}
+    />
+  );
+}
+
 type MealItem = {
   id: string;
   title: string;
@@ -1550,6 +1584,23 @@ function MealPlanner({
   const [recipeServings, setRecipeServings] = useState("2");
   const [recipeMinutes, setRecipeMinutes] = useState("30");
   const [recipeIngredients, setRecipeIngredients] = useState<RecipeIngredientDraft[]>([]);
+  const inventory = useQuery<ProductItem[]>({
+    queryKey: ["products", homeId],
+    queryFn: () => request(`/api/homes/${homeId}/products`),
+    enabled: !!recipeEditor,
+  });
+  const foodStock = (inventory.data ?? []).filter((item) => item.category === "Alimentación");
+  const recentPlates = editor ? meals.filter((meal) => normalizeMealType(meal.mealType) === editor.type).reverse() : [];
+  const addStockIngredient = (name: string) => {
+    const stockItem = foodStock.find((item) => normalizeShoppingName(item.name) === normalizeShoppingName(name));
+    const next = { key: newOperationKey("ingredient"), name, quantity: "1", unit: stockItem?.unit ?? "unidad" };
+    setRecipeIngredients((current) => {
+      const emptyIndex = current.findIndex((item) => !item.name.trim());
+      return emptyIndex === -1
+        ? [...current, next]
+        : current.map((item, index) => index === emptyIndex ? { ...next, key: item.key } : item);
+    });
+  };
   const dates = view === "day" ? [anchorDate] : mealWeekDates(anchorDate);
   const refreshMeals = () => qc.invalidateQueries({ queryKey: ["meals", homeId] });
   const refreshRecipes = () => qc.invalidateQueries({ queryKey: ["recipes", homeId] });
@@ -1887,7 +1938,7 @@ function MealPlanner({
         onRequestClose={() => setEditor(undefined)}
       >
         <View style={styles.modalBackdrop}>
-          <View style={styles.modalCard}>
+          <View style={[styles.modalCard, styles.budgetModalCard]}>
             <View style={styles.modalHeader}>
               <View>
                 <Text style={styles.eyebrow}>MENÚ</Text>
@@ -1912,9 +1963,23 @@ function MealPlanner({
                   )
                 : ""}
             </Text>
+            <ScrollView contentContainerStyle={styles.panelEditor} keyboardShouldPersistTaps="handled">
+            {editor && (
+              <QuickChoices
+                label="Platos habituales y anteriores"
+                options={[
+                  ...recentPlates.map((meal) => meal.title),
+                  ...commonMeals[editor.type],
+                ]}
+                onChoose={(name) => {
+                  const previous = recentPlates.find((meal) => meal.title === name);
+                  setMealTitle(name);
+                  setSelectedRecipeId(recipes.find((recipe) => recipe.id === previous?.recipeId)?.id);
+                }}
+              />
+            )}
             <Text style={styles.fieldLabel}>Plato o comida</Text>
             <TextInput
-              autoFocus
               accessibilityLabel="Nombre del plato o comida"
               style={styles.input}
               placeholder="Ej. Tostadas con fruta"
@@ -1928,6 +1993,8 @@ function MealPlanner({
               {recipes.map((recipe) => <Pressable key={recipe.id} accessibilityRole="button" accessibilityLabel={`Usar receta ${recipe.name}`} style={[styles.recipePickerChip, selectedRecipeId === recipe.id && styles.recipePickerChipActive]} onPress={() => chooseRecipe(recipe)}><Text style={styles.recipePickerText}>{recipe.name}</Text></Pressable>)}
             </ScrollView>
             {selectedRecipeId ? (() => { const recipe = recipes.find((item) => item.id === selectedRecipeId); return recipe ? <View style={styles.recipeMealPreview}><Text style={styles.recipeMealPreviewTitle}>{recipe.servings} raciones · {recipe.preparationMinutes} min</Text><Text style={styles.recipeMealPreviewText}>{recipe.ingredients.map((ingredient) => `${ingredient.quantity} ${ingredient.unit} ${ingredient.name}`).join(" · ") || "Sin ingredientes"}</Text>{!!recipe.ingredients.length && <Pressable accessibilityRole="button" style={styles.recipeShoppingButton} disabled={addRecipeToShopping.isPending} onPress={() => addRecipeToShopping.mutate(recipe.id)}><Text style={styles.recipeShoppingButtonText}>＋ Pasar ingredientes a Compras</Text></Pressable>}</View> : null; })() : null}
+            {!!selectedRecipeId && shoppingStatus(selectedRecipeId)}
+            </ScrollView>
             <View style={styles.modalActions}>
               {editor?.entry ? (
                 <AccessibleButton
@@ -1956,7 +2023,6 @@ function MealPlanner({
                 onPress={() => saveMeal.mutate()}
               />
             </View>
-            {!!selectedRecipeId && shoppingStatus(selectedRecipeId)}
           </View>
         </View>
       </Modal>
@@ -1968,7 +2034,34 @@ function MealPlanner({
               <Text style={styles.fieldLabel}>Nombre</Text><TextInput accessibilityLabel="Nombre de la receta" style={styles.input} placeholder="Ej. Lasaña de verduras" value={recipeName} maxLength={120} onChangeText={setRecipeName} />
               <View style={styles.recipeNumbersRow}><View style={{ flex: 1 }}><Text style={styles.fieldLabel}>Raciones</Text><TextInput accessibilityLabel="Raciones" style={styles.input} keyboardType="number-pad" value={recipeServings} onChangeText={setRecipeServings} /></View><View style={{ flex: 1 }}><Text style={styles.fieldLabel}>Minutos</Text><TextInput accessibilityLabel="Tiempo de preparación" style={styles.input} keyboardType="number-pad" value={recipeMinutes} onChangeText={setRecipeMinutes} /></View></View>
               <View style={styles.recipeIngredientHeader}><Text style={styles.recipeFormTitle}>Ingredientes</Text><Pressable accessibilityRole="button" accessibilityLabel="Añadir ingrediente" onPress={() => setRecipeIngredients((current) => [...current, emptyIngredient()])}><Text style={styles.mealSlotAction}>＋ Ingrediente</Text></Pressable></View>
-              {recipeIngredients.map((ingredient, index) => <View key={ingredient.key} style={styles.recipeIngredientRow}><TextInput accessibilityLabel={`Ingrediente ${index + 1}`} style={[styles.input, styles.recipeIngredientName]} placeholder="Ingrediente" value={ingredient.name} onChangeText={(name) => setRecipeIngredients((current) => current.map((item) => item.key === ingredient.key ? { ...item, name } : item))} /><TextInput accessibilityLabel={`Cantidad del ingrediente ${index + 1}`} style={[styles.input, styles.recipeQuantityInput]} keyboardType="decimal-pad" placeholder="1" value={ingredient.quantity} onChangeText={(quantity) => setRecipeIngredients((current) => current.map((item) => item.key === ingredient.key ? { ...item, quantity } : item))} /><TextInput accessibilityLabel={`Unidad del ingrediente ${index + 1}`} style={[styles.input, styles.recipeUnitInput]} placeholder="g" value={ingredient.unit} onChangeText={(unit) => setRecipeIngredients((current) => current.map((item) => item.key === ingredient.key ? { ...item, unit } : item))} /><Pressable accessibilityRole="button" accessibilityLabel={`Eliminar ingrediente ${index + 1}`} style={styles.recipeIngredientRemove} onPress={() => setRecipeIngredients((current) => current.filter((item) => item.key !== ingredient.key))}><Text style={styles.dangerButtonText}>×</Text></Pressable></View>)}
+              <QuickChoices
+                label="Añadir desde despensa e inventario"
+                options={[...foodStock.map((item) => item.name), ...pantryIngredients]}
+                onChoose={addStockIngredient}
+              />
+              {recipeIngredients.map((ingredient, index) => {
+                const update = (changes: Partial<RecipeIngredientDraft>) => {
+                  setRecipeIngredients((current) => current.map((item) => item.key === ingredient.key ? { ...item, ...changes } : item));
+                };
+                return (
+                  <View key={ingredient.key} style={styles.panelEditor}>
+                    <View style={styles.recipeIngredientRow}>
+                      <TextInput accessibilityLabel={`Ingrediente ${index + 1}`} style={[styles.input, styles.recipeIngredientName]}
+                        placeholder="Ingrediente" value={ingredient.name} onChangeText={(name) => update({ name })} />
+                      <TextInput accessibilityLabel={`Cantidad del ingrediente ${index + 1}`} style={[styles.input, styles.recipeQuantityInput]}
+                        keyboardType="decimal-pad" placeholder="1" value={ingredient.quantity} onChangeText={(quantity) => update({ quantity })} />
+                      <TextInput accessibilityLabel={`Unidad del ingrediente ${index + 1}`} style={[styles.input, styles.recipeUnitInput]}
+                        placeholder="g" value={ingredient.unit} onChangeText={(unit) => update({ unit })} />
+                      <Pressable accessibilityRole="button" accessibilityLabel={`Eliminar ingrediente ${index + 1}`} style={styles.recipeIngredientRemove}
+                        onPress={() => setRecipeIngredients((current) => current.filter((item) => item.key !== ingredient.key))}>
+                        <Text style={styles.dangerButtonText}>×</Text>
+                      </Pressable>
+                    </View>
+                    <QuickChoices label={`Elegir unidad del ingrediente ${index + 1}`} options={commonUnits} value={ingredient.unit}
+                      onChoose={(unit) => update({ unit })} />
+                  </View>
+                );
+              })}
               <Text style={styles.fieldLabel}>Preparación</Text><TextInput accessibilityLabel="Preparación de la receta" style={[styles.input, styles.recipeDescriptionInput]} multiline placeholder="Escribe los pasos de la receta…" value={recipeDescription} maxLength={4000} onChangeText={setRecipeDescription} />
             </ScrollView>
             <View style={styles.modalActions}>{recipeEditor !== "new" ? <AccessibleButton label="Eliminar" busy={removeRecipe.isPending} style={styles.mealDeleteButton} textStyle={styles.dangerButtonText} onPress={() => recipeEditor && removeRecipe.mutate(recipeEditor.id)} /> : <AccessibleButton label="Cancelar" style={styles.secondaryButton} textStyle={styles.secondaryButtonText} onPress={closeRecipe} />}<AccessibleButton label="Guardar receta" busy={saveRecipe.isPending} disabled={!recipeName.trim() || Number(recipeServings) < 1 || Number(recipeMinutes) < 0 || validIngredients.length !== recipeIngredients.length} style={styles.button} textStyle={styles.buttonText} onPress={() => saveRecipe.mutate()} /></View>
@@ -2233,8 +2326,12 @@ function TaskBoard({
               </Pressable>
             </View>
             <Text style={styles.fieldLabel}>Descripción del paso</Text>
+            <QuickChoices
+              label="Pasos usados en otras tareas"
+              options={tasks.filter((task) => task.id !== checklistTask).flatMap((task) => (task.checklist ?? []).map((item) => item.title))}
+              onChoose={(value) => checklistTask && setChecklistDrafts((current) => ({ ...current, [checklistTask]: value }))}
+            />
             <TextInput
-              autoFocus
               style={styles.input}
               placeholder="Ej. Limpiar el lavabo"
               value={activeDraft}
@@ -2955,6 +3052,9 @@ function InventoryBoard({
                   </>
               )}
               <Text style={styles.fieldLabel}>Cantidad ({adjustment?.product.unit})</Text>
+              <QuickChoices label="Elegir cantidad" options={["1", "2", "3", "5", "10"].filter((amount) =>
+                adjustment?.direction !== -1 || Number(amount) <= available,
+              )} onChoose={setAdjustQuantity} />
               <TextInput accessibilityLabel="Cantidad del ajuste" style={styles.input} keyboardType="decimal-pad" value={adjustQuantity} onChangeText={setAdjustQuantity} />
               {movement.error && <PanelError message={messageFrom(movement.error)} />}
             </ScrollView>
@@ -3003,7 +3103,7 @@ function InventoryBoard({
         onRequestClose={() => setBatchProduct(undefined)}
       >
         <View style={styles.modalBackdrop}>
-          <View style={styles.modalCard}>
+          <View style={[styles.modalCard, styles.budgetModalCard]}>
             <View style={styles.modalHeader}>
               <View>
                 <Text style={styles.eyebrow}>ENTRADA DE INVENTARIO</Text>
@@ -3018,9 +3118,11 @@ function InventoryBoard({
                 <Text style={styles.closeButtonText}>×</Text>
               </Pressable>
             </View>
+            <ScrollView contentContainerStyle={styles.panelEditor} keyboardShouldPersistTaps="handled">
             <Text style={styles.fieldLabel}>
               Cantidad ({batchProduct?.unit})
             </Text>
+            <QuickChoices label="Elegir cantidad del lote" options={["1", "2", "3", "5", "10"]} onChoose={setBatchQuantity} />
             <TextInput
               style={styles.input}
               keyboardType="decimal-pad"
@@ -3028,6 +3130,7 @@ function InventoryBoard({
               onChangeText={setBatchQuantity}
             />
             <Text style={styles.fieldLabel}>Fecha de caducidad</Text>
+            <DateChoices onChoose={setExpiresOn} presets={[["Mañana", 1], ["En 3 días", 3], ["En 7 días", 7], ["En 14 días", 14], ["En 30 días", 30]]} />
             <TextInput
               style={styles.input}
               placeholder="AAAA-MM-DD"
@@ -3042,6 +3145,7 @@ function InventoryBoard({
               onChangeText={setLotCode}
             />
             <Text style={styles.fieldLabel}>Ubicación (opcional)</Text>
+            <QuickChoices label="Elegir ubicación del lote" options={[batchProduct?.location ?? "", ...stockLocations]} onChoose={setBatchLocation} />
             <TextInput
               style={styles.input}
               placeholder="Ej. Despensa"
@@ -3049,6 +3153,7 @@ function InventoryBoard({
               onChangeText={setBatchLocation}
             />
             {createBatch.error && <PanelError message={messageFrom(createBatch.error)} />}
+            </ScrollView>
             <View style={styles.modalActions}>
               <Pressable
                 style={styles.secondaryButton}
@@ -3468,6 +3573,8 @@ function RemindersPanel({
                   </ScrollView>
                 </View>}
               <Text style={styles.fieldLabel}>Fecha y hora del aviso</Text>
+              <DateChoices onChoose={setDate} />
+              <QuickChoices label="Elegir hora del aviso" options={commonTimes} value={time} onChoose={setTime} />
               <View style={styles.panelActionRow}>
                 <TextInput accessibilityLabel="Fecha del aviso" style={[styles.input, { flex: 1 }]} placeholder="AAAA-MM-DD" value={date} onChangeText={setDate} />
                 <TextInput accessibilityLabel="Hora del aviso" style={styles.input} placeholder="HH:MM" value={time} onChangeText={setTime} />
@@ -3679,7 +3786,7 @@ function ShoppingBoard({
     Number.isFinite(numericEditItemQuantity) &&
     numericEditItemQuantity > 0;
   const numericItemQuantity = Number(itemQuantity.replace(",", "."));
-  const validItemQuantity = numericItemQuantity > 0;
+  const validItemQuantity = Number.isFinite(numericItemQuantity) && numericItemQuantity > 0;
   const toggleShoppingItem = (listId: string, item: ShoppingItem) => {
     if (item.isPurchased) {
       if (item.isReceived)
@@ -3879,17 +3986,16 @@ function ShoppingBoard({
               <Text style={styles.modalTitle}>Añadir productos</Text>
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel="Cerrar modal"
+                accessibilityLabel="Cerrar selector de compras"
                 style={styles.closeButton}
                 onPress={() => setActiveList(undefined)}
               >
                 <Text style={styles.closeButtonText}>×</Text>
               </Pressable>
             </View>
-            <ScrollView contentContainerStyle={styles.shoppingPresetContent}>
+            <ScrollView contentContainerStyle={styles.shoppingPresetContent} keyboardShouldPersistTaps="handled">
               <Text style={styles.shoppingPresetHelp}>
-                Abre una categoría y toca un producto para añadirlo. Puedes
-                incorporar varios sin cerrar esta ventana.
+                Busca en el catálogo, repite artículos de tus listas o abre una categoría.
               </Text>
               <Text style={styles.fieldLabel}>
                 Cantidad del siguiente producto
@@ -3948,6 +4054,25 @@ function ShoppingBoard({
                 </Pressable>
               ))}
               </View>
+              <QuickChoices
+                label="Repetir un artículo de tus listas"
+                options={lists.flatMap((list) => list.items)
+                  .filter((item) => !hasShoppingItem(activeItemNames, item.name))
+                  .map((item) => item.name)}
+                onChoose={(name) => {
+                  const previous = lists.flatMap((list) => list.items).find((item) => item.name === name);
+                  if (previous && !addItem.isPending && !hasShoppingItem(activeItemNames, name)) {
+                    addItem.mutate({ name, quantity: previous.quantity, unit: previous.unit });
+                  }
+                }}
+              />
+              <QuickChoices
+                label="Catálogo de compras"
+                options={validItemQuantity && !addItem.isPending
+                  ? productPresets.map((product) => product.name).filter((name) => !hasShoppingItem(activeItemNames, name))
+                  : []}
+                onChoose={(name) => addItem.mutate({ name, quantity: numericItemQuantity, unit: itemUnit })}
+              />
               {shoppingFoodPresets.map((group) => (
               <View key={group.title} style={styles.shoppingPresetGroup}>
                 <Pressable
@@ -4346,6 +4471,18 @@ const expenseCategories = [
   "Otros gastos",
 ];
 const customBudgetCategory = "Otra categoría";
+const budgetConcepts = {
+  Income: [
+    ["Nómina", "Nómina"], ["Factura de cliente", "Trabajo autónomo"], ["Pensión", "Pensión"],
+    ["Ayuda", "Prestaciones y ayudas"], ["Reembolso", "Reembolsos"],
+  ],
+  Expense: [
+    ["Alquiler", "Vivienda"], ["Hipoteca", "Vivienda"], ["Compra semanal", "Alimentación y supermercado"],
+    ["Luz", "Suministros"], ["Agua", "Suministros"], ["Gas", "Suministros"],
+    ["Internet", "Telecomunicaciones"], ["Combustible", "Transporte"], ["Farmacia", "Salud"],
+    ["Veterinario", "Mascotas"], ["Seguro del hogar", "Seguros"],
+  ],
+} as const;
 const formatMoney = (amount: number) =>
   new Intl.NumberFormat("es-ES", {
     style: "currency",
@@ -4649,7 +4786,23 @@ function BudgetPanel({
                 <Text style={styles.closeButtonText}>×</Text>
               </Pressable>
             </View>
-            <ScrollView contentContainerStyle={{ gap: 8 }}>
+            <ScrollView contentContainerStyle={{ gap: 8 }} keyboardShouldPersistTaps="handled">
+              <QuickChoices
+                label="Conceptos habituales y del mes"
+                options={[
+                  ...(budget.data?.entries ?? []).filter((entry) => entry.type === entryType).map((entry) => entry.description),
+                  ...budgetConcepts[entryType].map(([name]) => name),
+                ]}
+                onChoose={(name) => {
+                  setDescription(name);
+                  const previous = budget.data?.entries.find((entry) => entry.type === entryType && entry.description === name);
+                  const suggested = previous?.category ?? budgetConcepts[entryType].find(([concept]) => concept === name)?.[1];
+                  if (!suggested) return;
+                  const builtIn = availableCategories.includes(suggested);
+                  setCategory(builtIn ? suggested : customBudgetCategory);
+                  setCustomCategory(builtIn ? "" : suggested);
+                }}
+              />
               <Text style={styles.fieldLabel}>Concepto</Text>
               <TextInput
                 style={styles.input}
@@ -4670,6 +4823,7 @@ function BudgetPanel({
                 onChangeText={setAmount}
               />
               <Text style={styles.fieldLabel}>Fecha</Text>
+              <DateChoices onChoose={setOccurredOn} presets={[["Hoy", 0], ["Ayer", -1], ["Hace 7 días", -7]]} />
               <TextInput
                 style={styles.input}
                 accessibilityLabel="Fecha del movimiento"
@@ -5155,7 +5309,7 @@ function IssuesPanel({
         onRequestClose={() => setCreateOpen(false)}
       >
         <View style={styles.modalBackdrop}>
-          <View style={styles.modalCard}>
+          <View style={[styles.modalCard, styles.budgetModalCard]}>
             <View style={styles.modalHeader}>
               <Text style={styles.modalTitle}>Nueva incidencia</Text>
               <Pressable
@@ -5167,9 +5321,14 @@ function IssuesPanel({
                 <Text style={styles.closeButtonText}>×</Text>
               </Pressable>
             </View>
+            <ScrollView contentContainerStyle={styles.panelEditor} keyboardShouldPersistTaps="handled">
+            <QuickChoices
+              label="Incidencias habituales"
+              options={[...(issues.data ?? []).map((issue) => issue.title), ...commonIssues]}
+              onChoose={setTitle}
+            />
             <Text style={styles.fieldLabel}>Qué ocurre</Text>
             <TextInput
-              autoFocus
               style={styles.input}
               placeholder="Ej. El grifo pierde agua"
               value={title}
@@ -5183,6 +5342,12 @@ function IssuesPanel({
               onChangeText={setDescription}
             />
             <Text style={styles.fieldLabel}>Ubicación</Text>
+            <QuickChoices
+              label="Elegir ubicación"
+              options={[...(issues.data ?? []).map((issue) => issue.location ?? ""), ...homeLocations]}
+              value={location}
+              onChoose={setLocation}
+            />
             <TextInput
               style={styles.input}
               placeholder="Ej. Cocina"
@@ -5190,7 +5355,10 @@ function IssuesPanel({
               onChangeText={setLocation}
             />
             <Text style={styles.fieldLabel}>Responsable</Text>
-            <ScrollView horizontal>
+            <ScrollView horizontal keyboardShouldPersistTaps="handled">
+              <Pressable accessibilityRole="button" aria-selected={!assignee}
+                style={[styles.memberChip, !assignee && styles.memberChipActive]}
+                onPress={() => setAssignee(undefined)}><Text>Sin asignar</Text></Pressable>
               {members.map((member) => (
                 <Pressable
                   key={member.userId}
@@ -5208,6 +5376,7 @@ function IssuesPanel({
             <PanelFilters label="Prioridad de la incidencia" value={priority} onChange={setPriority}
               options={[["Normal", "Normal"], ["High", "Alta"], ["Urgent", "Urgente"]]} />
             {create.error && <PanelError message={messageFrom(create.error)} />}
+            </ScrollView>
             <View style={styles.modalActions}>
               <Pressable
                 style={styles.secondaryButton}
@@ -5660,6 +5829,7 @@ function DocumentsPanel({
                 </Pressable>
               </View>
               <Text style={styles.fieldLabel}>Título</Text>
+              <QuickChoices label="Títulos de documentos habituales" options={documentTitles} onChoose={setTitle} />
               <TextInput
                 style={styles.input}
                 placeholder="Ej. Seguro del hogar"
@@ -5794,6 +5964,9 @@ function CreateResourceModal({
   productCategory,
   productDetails,
   productError,
+  recentTitles,
+  repeatEveryDays,
+  onRepeat,
   members,
   taskBoards,
   isSaving,
@@ -5821,6 +5994,9 @@ function CreateResourceModal({
   productCategory: string;
   productDetails: typeof initialProductDetails;
   productError?: string;
+  recentTitles: string[];
+  repeatEveryDays: number;
+  onRepeat: (days: number) => void;
   members: Member[];
   taskBoards: TaskBoardDefinition[];
   isSaving: boolean;
@@ -5837,10 +6013,12 @@ function CreateResourceModal({
   onSave: () => void;
 }) {
   const needsDate = kind === "tasks" || kind === "events" || kind === "meals";
-  const validTaskTime = /^([01]\d|2[0-3]):[0-5]\d$/.test(time);
+  const needsTime = kind === "tasks" || kind === "events";
+  const validTime = /^([01]\d|2[0-3]):[0-5]\d$/.test(time);
+  const validDate = /^\d{4}-\d{2}-\d{2}$/.test(date) && toDateKey(new Date(`${date}T12:00:00`)) === date;
   const invalidProduct = kind === "products" && (!productDetails.unit.trim() ||
     !Number.isFinite(inventoryNumber(productDetails.quantity)) || !Number.isFinite(inventoryNumber(productDetails.minimum)));
-  const blocked = !title.trim() || (kind === "tasks" && !validTaskTime) || invalidProduct || isSaving;
+  const blocked = !title.trim() || (needsDate && !validDate) || (needsTime && !validTime) || invalidProduct || isSaving;
   return (
     <Modal
       visible={visible}
@@ -5849,7 +6027,7 @@ function CreateResourceModal({
       onRequestClose={onClose}
     >
       <View style={styles.modalBackdrop}>
-        <View style={[styles.modalCard, kind === "products" && styles.budgetModalCard]}>
+        <View style={[styles.modalCard, styles.budgetModalCard]}>
           <View style={styles.modalHeader}>
             <View>
               <Text style={styles.eyebrow}>NUEVO</Text>
@@ -5864,18 +6042,35 @@ function CreateResourceModal({
               <Text style={styles.closeButtonText}>×</Text>
             </Pressable>
           </View>
+          <ScrollView contentContainerStyle={styles.panelEditor} keyboardShouldPersistTaps="handled">
           {kind === "tasks" ? (
             <TaskCreationFields
               key={visible ? "visible" : "hidden"}
               title={title}
               time={time}
               taskSuggestion={taskSuggestion}
+              recentTitles={recentTitles}
               onTitle={onTitle}
               onTime={onTime}
               onTaskSuggestion={onTaskSuggestion}
             />
           ) : (
             <>
+              {kind === "products" && (
+                <QuickChoices label="Catálogo de productos" options={productPresets.map((product) => product.name)}
+                  onChoose={(name) => {
+                    onTitle(name);
+                    const preset = productPresets.find((product) => product.name === name);
+                    if (preset) onProductCategory(preset.category);
+                  }}
+                />
+              )}
+              {kind === "events" && (
+                <QuickChoices label="Eventos habituales y anteriores" options={[...recentTitles, ...commonEvents]} onChoose={onTitle} />
+              )}
+              {kind === "shopping-lists" && (
+                <QuickChoices label="Nombres habituales de listas" options={shoppingListNames} onChoose={onTitle} />
+              )}
               <Text style={styles.fieldLabel}>
                 {kind === "products"
                   ? "Nombre del producto"
@@ -5884,9 +6079,8 @@ function CreateResourceModal({
                     : "Título"}
               </Text>
               <TextInput
-                autoFocus
                 style={styles.input}
-                accessibilityLabel={kind === "products" ? "Nombre del producto" : undefined}
+                accessibilityLabel={kind === "products" ? "Nombre del producto" : kind === "shopping-lists" ? "Nombre de la lista" : "Título"}
                 maxLength={kind === "products" ? 120 : undefined}
                 placeholder={createPlaceholders[kind]}
                 value={title}
@@ -5897,7 +6091,9 @@ function CreateResourceModal({
           {needsDate && (
             <>
               <Text style={styles.fieldLabel}>Fecha</Text>
+              <DateChoices onChoose={onDate} />
               <TextInput
+                accessibilityLabel="Fecha prevista"
                 style={styles.input}
                 placeholder="AAAA-MM-DD"
                 value={date}
@@ -5905,9 +6101,27 @@ function CreateResourceModal({
               />
             </>
           )}
+          {kind === "events" && (
+            <>
+              <Text style={styles.fieldLabel}>Hora</Text>
+              <QuickChoices label="Elegir hora del evento" options={commonTimes} value={time} onChoose={onTime} />
+              <TextInput accessibilityLabel="Hora del evento" style={styles.input}
+                placeholder="HH:MM" maxLength={5} value={time} onChangeText={onTime} />
+            </>
+          )}
+          {kind === "tasks" && (
+            <QuickChoices
+              label={`Repetición · ${routineOptions.find((option) => option.days === repeatEveryDays)?.label ?? "No repetir"}`}
+              options={routineOptions.map((option) => option.label)}
+              value={routineOptions.find((option) => option.days === repeatEveryDays)?.label}
+              onChoose={(label) => onRepeat(routineOptions.find((option) => option.label === label)?.days ?? 0)}
+            />
+          )}
           {kind === "products" && (
-            <ScrollView style={styles.productCreationFields} keyboardShouldPersistTaps="handled" contentContainerStyle={styles.panelEditor}>
+            <>
               <Text style={styles.fieldLabel}>Cantidad inicial y unidad</Text>
+              <QuickChoices label="Elegir unidad" options={commonUnits} value={productDetails.unit}
+                onChoose={(unit) => onProductDetails({ ...productDetails, unit })} />
               <View style={styles.panelActionRow}>
                 <TextInput accessibilityLabel="Cantidad inicial" style={[styles.input, { flex: 1 }]} keyboardType="decimal-pad" value={productDetails.quantity}
                   onChangeText={(quantity) => onProductDetails({ ...productDetails, quantity })} />
@@ -5918,6 +6132,8 @@ function CreateResourceModal({
               <TextInput accessibilityLabel="Stock mínimo" style={styles.input} keyboardType="decimal-pad" value={productDetails.minimum}
                 onChangeText={(minimum) => onProductDetails({ ...productDetails, minimum })} />
               <Text style={styles.fieldLabel}>Ubicación (opcional)</Text>
+              <QuickChoices label="Elegir ubicación de inventario" options={stockLocations} value={productDetails.location}
+                onChoose={(location) => onProductDetails({ ...productDetails, location })} />
               <TextInput accessibilityLabel="Ubicación del producto" style={styles.input} maxLength={120} value={productDetails.location}
                 onChangeText={(location) => onProductDetails({ ...productDetails, location })} />
               <Text style={styles.fieldLabel}>Categoría</Text>
@@ -5925,7 +6141,7 @@ function CreateResourceModal({
                 {productCategories.map((item) => <Pressable key={item} accessibilityRole="button" accessibilityState={{ selected: productCategory === item }} style={[styles.inventoryCategoryChip, productCategory === item && styles.inventoryCategoryChipActive]} onPress={() => onProductCategory(item)}><Text style={[styles.inventoryCategoryChipText, productCategory === item && styles.inventoryCategoryChipTextActive]}>{item}</Text></Pressable>)}
               </View>
               {!!productError && <PanelError message={productError} />}
-            </ScrollView>
+            </>
           )}
           {(kind === "tasks" || kind === "events") && (
             <>
@@ -6009,6 +6225,7 @@ function CreateResourceModal({
               </ScrollView>
             </>
           )}
+          </ScrollView>
           <View style={styles.modalActions}>
             <Pressable style={styles.secondaryButton} onPress={onClose}>
               <Text style={styles.secondaryButtonText}>Cancelar</Text>
@@ -6556,9 +6773,9 @@ function JoinInvitationModal({
 
 function HomeApp({ onLogout }: { onLogout: () => void }) {
   const qc = useQueryClient();
-  const { width, fontScale } = useWindowDimensions();
+  const { width } = useWindowDimensions();
   const wideLayout = width >= 720;
-  const compactHeader = width < 380 || fontScale > 1.2;
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const offlineCount = useOfflineQueue(qc);
   const homes = useQuery<Home[]>({
     queryKey: ["homes"],
@@ -6583,7 +6800,16 @@ function HomeApp({ onLogout }: { onLogout: () => void }) {
     : undefined;
   const realtimeStatus = useHomeRealtime(home?.id, qc);
   const [homeName, setHomeName] = useState("");
-  const [tab, setTab] = useState<Kind>("tasks");
+  const [tab, setTab] = useState<HomeTab>("today");
+  const resourceKind = tab === "today" ? "tasks" : tab;
+  const [repeatEveryDays, setRepeatEveryDays] = useState(0);
+  const [todayClock, setTodayClock] = useState(() => new Date());
+  const [queuedTodayTasks, setQueuedTodayTasks] = useState<string[]>([]);
+  const [todayNotice, setTodayNotice] = useState("");
+  useEffect(() => {
+    const timer = setInterval(() => setTodayClock(new Date()), 30_000);
+    return () => clearInterval(timer);
+  }, []);
   const [title, setTitle] = useState("");
   const [taskSuggestion, setTaskSuggestion] = useState("");
   const [scheduledTime, setScheduledTime] = useState("18:00");
@@ -6665,11 +6891,54 @@ function HomeApp({ onLogout }: { onLogout: () => void }) {
     setShowMembers(false);
     setAssignee(undefined);
     setTaskBoardId(undefined);
+    setTodayNotice("");
+    setTab("today");
   };
   const items = useQuery<any[]>({
-    queryKey: [tab, home?.id],
+    queryKey: [resourceKind, home?.id],
     enabled: !!home,
-    queryFn: () => request(`/api/homes/${home!.id}/${tab}`),
+    queryFn: () => request(`/api/homes/${home!.id}/${resourceKind}`),
+  });
+  const todayEvents = useQuery<CalendarItem[]>({
+    queryKey: ["events", home?.id],
+    enabled: !!home && tab === "today",
+    queryFn: () => request(`/api/homes/${home!.id}/events`),
+  });
+  const todayMeals = useQuery<MealItem[]>({
+    queryKey: ["meals", home?.id],
+    enabled: !!home && tab === "today",
+    queryFn: () => request(`/api/homes/${home!.id}/meals`),
+  });
+  const todayAction = useMutation({
+    mutationFn: async ({ homeId, taskId, changes, supportsSchedule }: TodayAction & { homeId: string; supportsSchedule: boolean }) => {
+      if (changes.postponeTo && !supportsSchedule) {
+        throw new Error("Aplazar a mañana requiere actualizar el servidor de Home Manager.");
+      }
+      const result = await queueableRequest(homeId, `/api/homes/${homeId}/tasks/${taskId}`, {
+        method: "PATCH",
+        body: JSON.stringify(changes),
+      });
+      if (changes.status) {
+        const reminders = qc.getQueryData<ReminderItem[]>(["reminders", homeId]) ?? [];
+        await Promise.allSettled(reminders
+          .filter((reminder) => reminder.targetType === "Task" && reminder.targetId === taskId && !reminder.sentAt)
+          .map((reminder) => cancelLocalReminder(reminder.id)));
+      }
+      return result;
+    },
+    onSuccess: (result, action) => {
+      if (result?.queued) {
+        if (action.changes.status) setQueuedTodayTasks((ids) => [...ids, action.taskId]);
+        setTodayNotice("Cambio guardado. Se sincronizará cuando vuelva la conexión.");
+      } else {
+        setTodayNotice(action.changes.stopRecurrence ? "La tarea ya no se repetirá."
+          : action.changes.status === "Completed" ? "Tarea completada." : "Tarea aplazada a mañana.");
+      }
+      for (const resource of ["tasks", "agenda-tasks", "task-boards", "reminders"]) {
+        void qc.invalidateQueries({ queryKey: [resource, action.homeId] });
+      }
+    },
+    onError: (error) => setTodayNotice(messageFrom(error)),
   });
   const members = useQuery<Member[]>({
     queryKey: ["members", home?.id],
@@ -6703,8 +6972,11 @@ function HomeApp({ onLogout }: { onLogout: () => void }) {
   });
   const add = useMutation({
     mutationFn: async () => {
+      if (resourceKind === "tasks" && repeatEveryDays && !home?.timeZone) {
+        throw new Error("Las rutinas recurrentes requieren actualizar el servidor de Home Manager.");
+      }
       const scheduled = new Date(
-        `${scheduledDate}T${tab === "tasks" ? scheduledTime : "12:00"}:00`,
+        `${resourceKind === "tasks" || resourceKind === "events" ? scheduledDate : toDateKey(new Date())}T${resourceKind === "tasks" || resourceKind === "events" ? scheduledTime : "12:00"}:00`,
       );
       const bodies: Record<Kind, object> = {
         tasks: {
@@ -6714,6 +6986,7 @@ function HomeApp({ onLogout }: { onLogout: () => void }) {
           assignedUserId: assignee,
           boardId: taskBoardId,
           checklist: [],
+          ...(repeatEveryDays ? { repeatEveryDays, routineDate: scheduledDate, routineTime: `${scheduledTime}:00` } : {}),
         },
         events: { title, startsAt: scheduled.toISOString() },
         meals: { title, mealType: "Cena", plannedFor: scheduledDate },
@@ -6727,13 +7000,13 @@ function HomeApp({ onLogout }: { onLogout: () => void }) {
         },
         "shopping-lists": { name: title },
       };
-      const resource = await request(`/api/homes/${home!.id}/${tab}`, {
+      const resource = await request(`/api/homes/${home!.id}/${resourceKind}`, {
         method: "POST",
-        body: JSON.stringify(bodies[tab]),
+        body: JSON.stringify(bodies[resourceKind]),
       });
-      if ((tab === "tasks" || tab === "events") && reminderMinutes !== "none") {
+      if ((resourceKind === "tasks" || resourceKind === "events") && reminderMinutes !== "none") {
         const reminderAt = new Date(
-          scheduled.getTime() - Number(reminderMinutes) * 60000,
+          (resource.dueAt ? Date.parse(resource.dueAt) : scheduled.getTime()) - Number(reminderMinutes) * 60000,
         );
         if (reminderAt.getTime() > Date.now()) {
           try {
@@ -6742,7 +7015,7 @@ function HomeApp({ onLogout }: { onLogout: () => void }) {
               {
                 method: "POST",
                 body: JSON.stringify({
-                  targetType: tab === "tasks" ? "Task" : "Event",
+                  targetType: resourceKind === "tasks" ? "Task" : "Event",
                   targetId: resource.id,
                   scheduledAt: reminderAt.toISOString(),
                   idempotencyKey: `reminder-${Date.now()}-${Math.random()}`,
@@ -6752,7 +7025,7 @@ function HomeApp({ onLogout }: { onLogout: () => void }) {
             const mode = await configureNotifications();
             if (mode === "local")
               await scheduleLocalReminder(
-                `${tab === "tasks" ? "Tarea" : "Evento"}: ${title}`,
+                `${resourceKind === "tasks" ? "Tarea" : "Evento"}: ${title}`,
                 reminderAt,
                 reminder.id,
               );
@@ -6776,10 +7049,11 @@ function HomeApp({ onLogout }: { onLogout: () => void }) {
       setAssignee(undefined);
       setTaskBoardId(undefined);
       setReminderMinutes("none");
+      setRepeatEveryDays(0);
       setCreateOpen(false);
-      qc.invalidateQueries({ queryKey: [tab, home?.id] });
+      qc.invalidateQueries({ queryKey: [resourceKind, home?.id] });
       qc.invalidateQueries({ queryKey: ["reminders", home?.id] });
-      if (tab === "tasks") {
+      if (resourceKind === "tasks") {
         qc.invalidateQueries({ queryKey: ["agenda-tasks", home?.id] });
         qc.invalidateQueries({ queryKey: ["task-boards", home?.id] });
       }
@@ -6894,6 +7168,14 @@ function HomeApp({ onLogout }: { onLogout: () => void }) {
     (alertSummary.data?.expiring.length ?? 0);
   const reminderCount =
     reminderSummary.data?.filter((reminder) => !reminder.sentAt).length ?? 0;
+  const homeTimeZone = usableHomeTimeZone(home.timeZone);
+  const today = homeDay(todayClock, homeTimeZone);
+  const actionLabel = tab === "today" ? "Nueva tarea o rutina" : createLabels[resourceKind];
+  const openResourceCreator = () => {
+    setScheduledDate(homeDay(new Date(), homeTimeZone));
+    setScheduledTime(tab === "events" ? "12:00" : "18:00");
+    setCreateOpen(true);
+  };
   return (
     <SafeAreaView
       style={[
@@ -6901,17 +7183,12 @@ function HomeApp({ onLogout }: { onLogout: () => void }) {
         wideLayout ? styles.pageWide : styles.pageMobile,
       ]}
     >
-      <View style={[styles.header, compactHeader && styles.headerCompact]}>
+      <View style={[styles.header, !wideLayout && styles.headerCompact]}>
         <View pointerEvents="none" style={styles.headerGlow} />
-        <View
-          style={[
-            styles.headerTopRow,
-            !wideLayout && styles.headerTopRowMobile,
-          ]}
-        >
+        <View style={[styles.headerTopRow, !wideLayout && styles.headerTopRowCompact]}>
           <View style={styles.headerIdentity}>
-            <Text style={styles.eyebrow}>MI HOGAR</Text>
-            <Text style={styles.brand} accessibilityRole="header">
+            {wideLayout && <Text style={styles.eyebrow}>MI HOGAR</Text>}
+            <Text style={[styles.brand, !wideLayout && styles.brandCompact]} accessibilityRole="header" numberOfLines={wideLayout ? undefined : 2}>
               {home.name}
             </Text>
             <View style={styles.realtimeRow}>
@@ -6946,6 +7223,15 @@ function HomeApp({ onLogout }: { onLogout: () => void }) {
               </Text>
             )}
           </View>
+          {!wideLayout && <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Más opciones del hogar"
+            aria-expanded={shortcutsOpen}
+            style={styles.headerActionButton}
+            onPress={() => setShortcutsOpen((open) => !open)}
+          >
+            <Text style={styles.headerActionText}>Más</Text>
+          </Pressable>}
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="Cerrar sesión"
@@ -6973,7 +7259,7 @@ function HomeApp({ onLogout }: { onLogout: () => void }) {
             <Text style={styles.logoutText}>Salir</Text>
           </Pressable>
         </View>
-        <View style={styles.headerActions}>
+        {(wideLayout || shortcutsOpen) && <View style={styles.headerActions}>
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="Unirse mediante invitación"
@@ -6990,26 +7276,39 @@ function HomeApp({ onLogout }: { onLogout: () => void }) {
           >
             <Text style={styles.headerActionText}>Miembros</Text>
           </Pressable>
-        </View>
+        </View>}
       </View>
+      {(wideLayout || shortcutsOpen) && <>
       <HomeSwitcher
         homes={homes.data}
         activeHomeId={home.id}
         onSelect={selectHome}
         onCreate={() => setHomeCreateOpen(true)}
       />
-      <View style={styles.quickAccessPanel}>
-        <View style={styles.panelHeadingRow}>
+      <View style={[styles.quickAccessPanel, !wideLayout && styles.quickAccessPanelCompact]}>
+        {wideLayout && <View style={styles.panelHeadingRow}>
           <View>
             <Text style={styles.navigationLabel}>ACCESOS RÁPIDOS</Text>
             <Text style={styles.panelHeading}>Todo lo demás, a un toque</Text>
           </View>
-        </View>
+        </View>}
         <ScrollView
           horizontal
           showsHorizontalScrollIndicator={false}
           contentContainerStyle={styles.secondaryAccess}
         >
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Abrir compras"
+          style={styles.secondaryAccessButton}
+          onPress={() => {
+            setTab("shopping-lists");
+            setShortcutsOpen(false);
+          }}
+        >
+          <Text style={styles.secondaryAccessIcon}>⌁</Text>
+          <Text style={styles.secondaryAccessText}>Compras</Text>
+        </Pressable>
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="Abrir presupuesto"
@@ -7076,13 +7375,12 @@ function HomeApp({ onLogout }: { onLogout: () => void }) {
         </Pressable>
         </ScrollView>
       </View>
+      </>}
       {wideLayout ? (
         <View style={styles.primaryNavigationPanel}>
         <Text style={styles.navigationLabel}>ORGANIZA TU HOGAR</Text>
-        <View style={styles.tabs} accessibilityRole="tablist">
-        {(
-          ["tasks", "events", "meals", "products", "shopping-lists"] as Kind[]
-        ).map((x) => (
+        <View style={styles.tabs} accessibilityRole="tablist" accessibilityLabel="Navegación principal">
+        {mainTabs.map((x) => (
           <Pressable
             key={x}
             accessibilityRole="tab"
@@ -7110,12 +7408,12 @@ function HomeApp({ onLogout }: { onLogout: () => void }) {
         {tab !== "meals" && (
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel={createLabels[tab]}
+            accessibilityLabel={actionLabel}
             style={styles.createButton}
-            onPress={() => setCreateOpen(true)}
+            onPress={openResourceCreator}
           >
             <Text style={styles.createButtonPlus}>＋</Text>
-            <Text style={styles.createButtonText}>{createLabels[tab]}</Text>
+            <Text style={styles.createButtonText}>{actionLabel}</Text>
           </Pressable>
         )}
         </View>
@@ -7123,17 +7421,41 @@ function HomeApp({ onLogout }: { onLogout: () => void }) {
         tab !== "meals" && (
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel={createLabels[tab]}
+            accessibilityLabel={actionLabel}
             style={[styles.createButton, styles.mobileCreateButton]}
-            onPress={() => setCreateOpen(true)}
+            onPress={openResourceCreator}
           >
             <Text style={styles.createButtonPlus}>＋</Text>
-            <Text style={styles.createButtonText}>{createLabels[tab]}</Text>
+            <Text style={styles.createButtonText}>{actionLabel}</Text>
           </Pressable>
         )
       )}
-      <View style={styles.workspacePanel}>
-        {tab === "events" ? (
+      <View style={[styles.workspacePanel, !wideLayout && styles.workspacePanelCompact]}>
+        {tab === "today" ? (
+          <TodayPanel
+            key={home.id}
+            today={today}
+            tomorrow={shiftMealDate(today, 1)}
+            timeZone={homeTimeZone}
+            tasks={items.data ?? []}
+            events={todayEvents.data ?? []}
+            meals={todayMeals.data ?? []}
+            memberNames={new Map((members.data ?? []).map((member) => [member.userId, member.name]))}
+            loading={items.isLoading || todayEvents.isLoading || todayMeals.isLoading}
+            failed={items.isError || todayEvents.isError || todayMeals.isError}
+            notice={todayNotice}
+            activeTaskId={todayAction.isPending ? todayAction.variables.taskId : undefined}
+            queuedTaskIds={offlineCount ? queuedTodayTasks : []}
+            onRetry={() => { void Promise.all([items.refetch(), todayEvents.refetch(), todayMeals.refetch()]); }}
+            onAction={(action) => todayAction.mutate({ homeId: home.id, supportsSchedule: !!home.timeZone, ...action })}
+            onStopRoutine={(task) => confirmDestructiveAction(
+              "Dejar de repetir",
+              `«${task.title}» seguirá pendiente y dejará de generar próximas tareas.`,
+              "Dejar de repetir",
+              () => todayAction.mutate({ homeId: home.id, supportsSchedule: !!home.timeZone, taskId: task.id, changes: { stopRecurrence: true } }),
+            )}
+          />
+        ) : tab === "events" ? (
         <AgendaCalendar
           events={items.data ?? []}
           tasks={agendaTasks.data ?? []}
@@ -7201,10 +7523,8 @@ function HomeApp({ onLogout }: { onLogout: () => void }) {
         )}
       </View>
       {!wideLayout && (
-        <View style={styles.mobileTabBar} accessibilityRole="tablist">
-          {(
-            ["tasks", "events", "meals", "products", "shopping-lists"] as Kind[]
-          ).map((x) => (
+        <View style={styles.mobileTabBar} accessibilityRole="tablist" accessibilityLabel="Navegación principal">
+          {mainTabs.map((x) => (
             <Pressable
               key={x}
               accessibilityRole="tab"
@@ -7214,7 +7534,10 @@ function HomeApp({ onLogout }: { onLogout: () => void }) {
                 styles.mobileTab,
                 tab === x && styles.mobileTabActive,
               ]}
-              onPress={() => setTab(x)}
+              onPress={() => {
+                setShortcutsOpen(false);
+                setTab(x);
+              }}
             >
               <Text
                 style={[
@@ -7239,7 +7562,7 @@ function HomeApp({ onLogout }: { onLogout: () => void }) {
       )}
       <CreateResourceModal
         visible={createOpen}
-        kind={tab}
+        kind={resourceKind}
         title={title}
         date={scheduledDate}
         time={scheduledTime}
@@ -7250,6 +7573,9 @@ function HomeApp({ onLogout }: { onLogout: () => void }) {
         productCategory={productCategory}
         productDetails={productDetails}
         productError={tab === "products" && add.error ? messageFrom(add.error) : undefined}
+        recentTitles={resourceKind === "tasks" || resourceKind === "events" ? (items.data ?? []).map((item) => item.title ?? "") : []}
+        repeatEveryDays={repeatEveryDays}
+        onRepeat={setRepeatEveryDays}
         members={members.data ?? []}
         taskBoards={taskBoards.data ?? []}
         isSaving={add.isPending}
@@ -7267,6 +7593,7 @@ function HomeApp({ onLogout }: { onLogout: () => void }) {
           setTitle("");
           setTaskSuggestion("");
           setScheduledTime("18:00");
+          setRepeatEveryDays(0);
           setProductCategory(productCategories[0]);
           setProductDetails(initialProductDetails);
           add.reset();
@@ -7333,14 +7660,16 @@ function HomeApp({ onLogout }: { onLogout: () => void }) {
     </SafeAreaView>
   );
 }
-const labels: Record<Kind, string> = {
+const labels: Record<HomeTab, string> = {
+  today: "Hoy",
   tasks: "Tareas",
   events: "Agenda",
   meals: "Menú",
   products: "Inventario",
   "shopping-lists": "Compras",
 };
-const tabIcons: Record<Kind, string> = {
+const tabIcons: Record<HomeTab, string> = {
+  today: "⌂",
   tasks: "✓",
   events: "◫",
   meals: "◒",
@@ -7385,32 +7714,35 @@ function Root() {
 }
 export default function App() {
   return (
-    <QueryClientProvider client={client}>
-      <StatusBar style="dark" />
-      <Root />
-    </QueryClientProvider>
+    <SafeAreaProvider initialMetrics={initialWindowMetrics}>
+      <QueryClientProvider client={client}>
+        <StatusBar style="dark" />
+        <Root />
+      </QueryClientProvider>
+    </SafeAreaProvider>
   );
 }
 const styles = StyleSheet.create({
-  page: { flex: 1, backgroundColor: "#F8F2F8", padding: 20 },
+  page: { flex: 1, backgroundColor: "#F5F0E5", padding: 20 },
   pageWide: { width: "100%", maxWidth: 1180, alignSelf: "center" },
-  pageMobile: { padding: 12, paddingBottom: 88 },
+  pageMobile: { padding: 8 },
   authPage: {
     flex: 1,
     overflow: "hidden",
-    backgroundColor: "#F8F1F7",
+    backgroundColor: "#F6F0E5",
   },
   authPageScroll: {
     flexGrow: 1,
     justifyContent: "center",
     padding: 22,
   },
+  authPageScrollCompact: { padding: 12 },
   authGlowTop: {
     position: "absolute",
     width: 360,
     height: 360,
     borderRadius: 180,
-    backgroundColor: "#E8D4F1",
+    backgroundColor: "#DFE9DB",
     top: -150,
     right: -120,
     opacity: 0.72,
@@ -7420,7 +7752,7 @@ const styles = StyleSheet.create({
     width: 300,
     height: 300,
     borderRadius: 150,
-    backgroundColor: "#F4DCE8",
+    backgroundColor: "#F2E0CC",
     bottom: -150,
     left: -100,
     opacity: 0.8,
@@ -7431,10 +7763,10 @@ const styles = StyleSheet.create({
     alignSelf: "center",
     borderRadius: 30,
     overflow: "hidden",
-    backgroundColor: "#FFFDFE",
+    backgroundColor: "#FFFDF7",
     borderWidth: 1,
-    borderColor: "#E8DCE9",
-    shadowColor: "#654B70",
+    borderColor: "#E9E5DC",
+    shadowColor: "#4B7056",
     shadowOffset: { width: 0, height: 14 },
     shadowOpacity: 0.12,
     shadowRadius: 30,
@@ -7443,21 +7775,23 @@ const styles = StyleSheet.create({
   authFrameWide: { flexDirection: "row", alignItems: "stretch" },
   authHero: {
     padding: 28,
-    backgroundColor: "#EBDCF1",
+    backgroundColor: "#E7EEE1",
   },
   authHeroWide: { width: "48%", justifyContent: "center", padding: 46 },
+  authHeroCompact: { padding: 16 },
+  authHeroTitleCompact: { fontSize: 24, lineHeight: 29 },
   authBrandMark: {
     width: 54,
     height: 54,
     borderRadius: 18,
     alignItems: "center",
     justifyContent: "center",
-    backgroundColor: "#FFF9FC",
+    backgroundColor: "#FDFBFA",
     marginBottom: 22,
   },
-  authBrandMarkText: { color: "#8665A7", fontSize: 28, fontWeight: "900" },
+  authBrandMarkText: { color: "#416450", fontSize: 28, fontWeight: "900" },
   authEyebrow: {
-    color: "#8B648D",
+    color: "#53745D",
     fontSize: 11,
     fontWeight: "900",
     letterSpacing: 2,
@@ -7465,14 +7799,14 @@ const styles = StyleSheet.create({
   },
   authHeroTitle: {
     maxWidth: 410,
-    color: "#49384F",
+    color: "#283B32",
     fontSize: 34,
     lineHeight: 40,
     fontWeight: "900",
   },
   authHeroText: {
     maxWidth: 430,
-    color: "#735F77",
+    color: "#586F5F",
     fontSize: 16,
     lineHeight: 24,
     marginTop: 14,
@@ -7483,12 +7817,13 @@ const styles = StyleSheet.create({
     width: 9,
     height: 9,
     borderRadius: 5,
-    backgroundColor: "#A97DAA",
+    backgroundColor: "#4F785B",
   },
-  authFeatureText: { color: "#624E67", fontWeight: "700" },
+  authFeatureText: { color: "#4E6756", fontWeight: "700" },
   authCard: { flex: 1, padding: 28, justifyContent: "center" },
-  authCardTitle: { color: "#49384F", fontSize: 26, fontWeight: "900" },
-  authCardSubtitle: { color: "#837486", lineHeight: 21, marginTop: 5 },
+  authCardCompact: { padding: 16 },
+  authCardTitle: { color: "#283B32", fontSize: 26, fontWeight: "900" },
+  authCardSubtitle: { color: "#61665B", lineHeight: 21, marginTop: 5 },
   authFields: { gap: 12, marginTop: 22, marginBottom: 14 },
   authLinks: {
     flexDirection: "row",
@@ -7499,20 +7834,20 @@ const styles = StyleSheet.create({
   },
   center: {
     flex: 1,
-    backgroundColor: "#FCF7FB",
+    backgroundColor: "#FAF6ED",
     padding: 28,
     justifyContent: "center",
     gap: 14,
   },
   header: {
     overflow: "hidden",
-    backgroundColor: "#F1E3F4",
+    backgroundColor: "#E6EDE1",
     borderWidth: 1,
-    borderColor: "#EADFEB",
+    borderColor: "#DDD8C9",
     borderRadius: 24,
     padding: 22,
     marginBottom: 18,
-    shadowColor: "#795A86",
+    shadowColor: "#50775C",
     shadowOffset: { width: 0, height: 6 },
     shadowOpacity: 0.08,
     shadowRadius: 18,
@@ -7525,10 +7860,10 @@ const styles = StyleSheet.create({
     borderRadius: 105,
     right: -70,
     top: -120,
-    backgroundColor: "#F9DDE9",
+    backgroundColor: "#F3E2CF",
     opacity: 0.82,
   },
-  headerCompact: { padding: 16 },
+  headerCompact: { padding: 10, marginBottom: 8, borderRadius: 16 },
   headerTopRow: {
     width: "100%",
     flexDirection: "row",
@@ -7536,15 +7871,16 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     gap: 12,
   },
-  headerTopRowMobile: { flexWrap: "wrap" },
+  headerTopRowCompact: { gap: 6 },
   headerIdentity: { flex: 1, minWidth: 0 },
-  brand: { fontSize: 29, fontWeight: "800", color: "#49384F" },
-  subtitle: { fontSize: 17, color: "#7D6E82", marginBottom: 14 },
+  brand: { fontSize: 29, fontWeight: "800", color: "#283B32" },
+  brandCompact: { fontSize: 20 },
+  subtitle: { fontSize: 17, color: "#5B6658", marginBottom: 14 },
   eyebrow: {
     fontSize: 11,
     fontWeight: "800",
     letterSpacing: 1.8,
-    color: "#A17798",
+    color: "#51765C",
     marginBottom: 2,
   },
   realtimeRow: { flexDirection: "row", alignItems: "center", marginTop: 6 },
@@ -7552,11 +7888,11 @@ const styles = StyleSheet.create({
     width: 8,
     height: 8,
     borderRadius: 4,
-    backgroundColor: "#C9B7CF",
+    backgroundColor: "#50775B",
     marginRight: 7,
   },
   realtimeDotConnected: { backgroundColor: "#87AA9A" },
-  realtimeStatus: { color: "#7D6E82", fontSize: 12 },
+  realtimeStatus: { color: "#5B6658", fontSize: 12, flexShrink: 1 },
   offlineQueueStatus: { color: "#A36B54", fontSize: 12, marginTop: 4 },
   logoutButton: {
     flexShrink: 0,
@@ -7565,63 +7901,64 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     paddingHorizontal: 13,
     borderRadius: 14,
-    backgroundColor: "#FAEDF3",
+    backgroundColor: "#F8F3EF",
   },
-  logoutButtonMobile: { minWidth: 72, alignItems: "center" },
-  logoutText: { color: "#8D5A78", fontWeight: "800" },
+  logoutButtonMobile: { minWidth: 44, minHeight: 44, paddingHorizontal: 8, alignItems: "center" },
+  logoutText: { color: "#896557", fontWeight: "800" },
   headerActionButton: {
-    minHeight: 42,
+    minHeight: 44,
     justifyContent: "center",
     alignItems: "center",
     paddingHorizontal: 16,
     borderRadius: 15,
-    backgroundColor: "#EEE3F5",
+    backgroundColor: "#E6EEE3",
   },
-  headerActionText: { color: "#6E527E", fontWeight: "800" },
+  headerActionText: { color: "#4E785B", fontWeight: "800" },
   input: {
     minHeight: 48,
-    backgroundColor: "#FFFDFE",
+    backgroundColor: "#FFFDF7",
     borderWidth: 1,
-    borderColor: "#EADFEB",
+    borderColor: "#DDD8C9",
     borderRadius: 14,
     padding: 14,
     fontSize: 16,
   },
   button: {
-    backgroundColor: "#8665A7",
+    backgroundColor: "#416450",
     borderRadius: 14,
     paddingHorizontal: 18,
     paddingVertical: 14,
     alignItems: "center",
   },
   buttonText: { color: "#FFF", fontWeight: "700", fontSize: 16 },
-  link: { color: "#8665A7", fontWeight: "700", padding: 10 },
+  link: { color: "#416450", fontWeight: "700", padding: 10 },
   navigationLabel: {
-    color: "#8B778F",
+    color: "#5A6D60",
     fontSize: 11,
     fontWeight: "800",
     letterSpacing: 1.2,
     marginBottom: 3,
   },
   quickAccessPanel: {
-    backgroundColor: "#FFFDFE",
+    backgroundColor: "#FFFDF7",
     borderWidth: 1,
-    borderColor: "#EADFEB",
+    borderColor: "#DDD8C9",
     borderRadius: 22,
     padding: 16,
     marginBottom: 16,
   },
+  quickAccessPanelCompact: { padding: 6, marginBottom: 8 },
   panelHeadingRow: {
     flexDirection: "row",
     justifyContent: "space-between",
     alignItems: "center",
     marginBottom: 13,
   },
-  panelHeading: { color: "#49384F", fontSize: 16, fontWeight: "800" },
+  panelHeading: { color: "#283B32", fontSize: 16, fontWeight: "800" },
   primaryNavigationPanel: {
-    backgroundColor: "#FFFDFE",
+    backgroundColor: "#FFFDF7",
     borderWidth: 1,
-    borderColor: "#EADFEB",
+    borderColor: "#DDD8C9",
     borderRadius: 22,
     padding: 16,
     marginBottom: 16,
@@ -7644,39 +7981,36 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     paddingVertical: 10,
     borderRadius: 17,
-    backgroundColor: "#F7F1F7",
+    backgroundColor: "#F7F5F1",
     borderWidth: 1,
-    borderColor: "#EDE2EE",
+    borderColor: "#EDEAE3",
   },
-  activeTab: { backgroundColor: "#E7D7F2", borderColor: "#CDB3DF" },
-  tabIcon: { color: "#9A879D", fontSize: 16, fontWeight: "900" },
-  activeTabIcon: { color: "#76518D" },
-  tabText: { color: "#6F6273", fontWeight: "600" },
-  activeTabText: { color: "#634978", fontWeight: "800" },
+  activeTab: { backgroundColor: "#DCE9DB", borderColor: "#4D7A5A" },
+  tabIcon: { color: "#596D5F", fontSize: 16, fontWeight: "900" },
+  activeTabIcon: { color: "#365642" },
+  tabText: { color: "#5A6C60", fontWeight: "600" },
+  activeTabText: { color: "#4A7758", fontWeight: "800" },
   workspacePanel: {
     flex: 1,
     minHeight: 260,
     borderRadius: 24,
-    backgroundColor: "#FCF9FC",
+    backgroundColor: "#FBF8EF",
     borderWidth: 1,
-    borderColor: "#EADFEB",
+    borderColor: "#DDD8C9",
     padding: 16,
   },
-  mobileCreateButton: { marginBottom: 12, borderRadius: 16 },
+  workspacePanelCompact: { minHeight: 0, padding: 8, borderRadius: 16 },
+  mobileCreateButton: { minHeight: 44, paddingVertical: 8, marginBottom: 8, borderRadius: 14 },
   mobileTabBar: {
-    position: "absolute",
-    left: 10,
-    right: 10,
-    bottom: 8,
-    minHeight: 68,
+    marginTop: 6,
     flexDirection: "row",
-    alignItems: "center",
-    padding: 6,
-    borderRadius: 22,
-    backgroundColor: "#FFFDFE",
+    alignItems: "stretch",
+    padding: 3,
+    borderRadius: 16,
+    backgroundColor: "#FFFDF7",
     borderWidth: 1,
-    borderColor: "#E2D5E5",
-    shadowColor: "#5F4668",
+    borderColor: "#E5E0D5",
+    shadowColor: "#466850",
     shadowOffset: { width: 0, height: -4 },
     shadowOpacity: 0.13,
     shadowRadius: 16,
@@ -7685,27 +8019,28 @@ const styles = StyleSheet.create({
   },
   mobileTab: {
     flex: 1,
-    minHeight: 54,
+    minWidth: 0,
+    minHeight: 48,
     alignItems: "center",
     justifyContent: "center",
     gap: 2,
     borderRadius: 16,
   },
-  mobileTabActive: { backgroundColor: "#EADBF3" },
-  mobileTabIcon: { color: "#9A879D", fontSize: 17, fontWeight: "900" },
-  mobileTabIconActive: { color: "#76518D" },
-  mobileTabText: { color: "#817284", fontSize: 10, fontWeight: "700" },
-  mobileTabTextActive: { color: "#604668", fontWeight: "900" },
+  mobileTabActive: { backgroundColor: "#E0EBDE" },
+  mobileTabIcon: { color: "#596D5F", fontSize: 17, fontWeight: "900" },
+  mobileTabIconActive: { color: "#365642" },
+  mobileTabText: { color: "#5C6659", fontSize: 10, fontWeight: "700" },
+  mobileTabTextActive: { color: "#466850", fontWeight: "900" },
   composer: { flexDirection: "row", gap: 10, marginBottom: 12 },
   card: {
-    backgroundColor: "#FFFDFE",
+    backgroundColor: "#FFFDF7",
     padding: 18,
     borderRadius: 18,
     borderWidth: 1,
-    borderColor: "#EDE3EE",
+    borderColor: "#EEEBE3",
   },
-  cardTitle: { fontSize: 17, fontWeight: "700", color: "#49384F" },
-  muted: { color: "#837486", marginTop: 5, textAlign: "center" },
+  cardTitle: { fontSize: 17, fontWeight: "700", color: "#283B32" },
+  muted: { color: "#61665B", marginTop: 5, textAlign: "center" },
   empty: { alignItems: "center", paddingHorizontal: 30, paddingVertical: 46 },
   emptyIllustration: {
     width: 72,
@@ -7713,16 +8048,16 @@ const styles = StyleSheet.create({
     borderRadius: 26,
     alignItems: "center",
     justifyContent: "center",
-    backgroundColor: "#F6DFEB",
+    backgroundColor: "#F2EBE3",
     marginBottom: 18,
     transform: [{ rotate: "-5deg" }],
   },
   emptyIllustrationText: {
-    color: "#9B6B9E",
+    color: "#4F785B",
     fontSize: 32,
     fontWeight: "700",
   },
-  emptyTitle: { fontSize: 18, fontWeight: "800", color: "#49384F" },
+  emptyTitle: { fontSize: 18, fontWeight: "800", color: "#283B32" },
   calendarScroll: { paddingBottom: 40 },
   agendaViewSelector: {
     flexDirection: "row",
@@ -7731,7 +8066,7 @@ const styles = StyleSheet.create({
     padding: 5,
     marginBottom: 16,
     borderRadius: 18,
-    backgroundColor: "#F1E8F4",
+    backgroundColor: "#EEEBDF",
   },
   agendaViewButton: {
     minHeight: 44,
@@ -7742,14 +8077,14 @@ const styles = StyleSheet.create({
     borderRadius: 14,
   },
   agendaViewButtonActive: {
-    backgroundColor: "#FFFDFE",
-    shadowColor: "#6E5274",
+    backgroundColor: "#FFFDF7",
+    shadowColor: "#52745C",
     shadowOpacity: 0.1,
     shadowRadius: 8,
     shadowOffset: { width: 0, height: 2 },
   },
-  agendaViewButtonText: { color: "#7A687D", fontWeight: "700" },
-  agendaViewButtonTextActive: { color: "#624B69", fontWeight: "900" },
+  agendaViewButtonText: { color: "#5A6D60", fontWeight: "700" },
+  agendaViewButtonTextActive: { color: "#4B6954", fontWeight: "900" },
   mealPlannerScroll: { gap: 14, paddingBottom: 40 },
   mealOverviewHeader: {
     flexDirection: "row",
@@ -7757,19 +8092,19 @@ const styles = StyleSheet.create({
     gap: 16,
     padding: 20,
     borderRadius: 22,
-    backgroundColor: "#F4E7F4",
+    backgroundColor: "#F2EFE9",
     borderWidth: 1,
-    borderColor: "#E7D7E8",
+    borderColor: "#E7E3D8",
   },
-  mealOverviewTitle: { color: "#49384F", fontSize: 25, fontWeight: "900" },
-  mealOverviewSubtitle: { color: "#806F83", fontSize: 13, fontWeight: "700", marginTop: 4 },
-  mealOverviewMark: { width: 52, height: 52, alignItems: "center", justifyContent: "center", borderRadius: 18, backgroundColor: "#FFF9FC" },
-  mealOverviewMarkText: { color: "#8665A7", fontSize: 24, fontWeight: "900" },
-  mealModeSelector: { flexDirection: "row", gap: 6, padding: 5, borderRadius: 17, backgroundColor: "#EFE7F0" },
+  mealOverviewTitle: { color: "#283B32", fontSize: 25, fontWeight: "900" },
+  mealOverviewSubtitle: { color: "#5A6C60", fontSize: 13, fontWeight: "700", marginTop: 4 },
+  mealOverviewMark: { width: 52, height: 52, alignItems: "center", justifyContent: "center", borderRadius: 18, backgroundColor: "#FDFBFA" },
+  mealOverviewMarkText: { color: "#416450", fontSize: 24, fontWeight: "900" },
+  mealModeSelector: { flexDirection: "row", gap: 6, padding: 5, borderRadius: 17, backgroundColor: "#F0EDE7" },
   mealModeButton: { flex: 1, minHeight: 44, alignItems: "center", justifyContent: "center", borderRadius: 13 },
-  mealModeButtonActive: { backgroundColor: "#FFFDFE", borderWidth: 1, borderColor: "#E4D7E6" },
-  mealModeButtonText: { color: "#806F83", fontWeight: "800" },
-  mealModeButtonTextActive: { color: "#604668", fontWeight: "900" },
+  mealModeButtonActive: { backgroundColor: "#FFFDF7", borderWidth: 1, borderColor: "#E6E2D7" },
+  mealModeButtonText: { color: "#5A6C60", fontWeight: "800" },
+  mealModeButtonTextActive: { color: "#466850", fontWeight: "900" },
   mealPeriodHeader: {
     flexDirection: "row",
     alignItems: "center",
@@ -7777,14 +8112,14 @@ const styles = StyleSheet.create({
     marginVertical: 2,
   },
   mealPeriodTitle: {
-    color: "#49384F",
+    color: "#283B32",
     fontSize: 20,
     fontWeight: "900",
     textAlign: "center",
     textTransform: "capitalize",
   },
   mealTodayLink: {
-    color: "#8665A7",
+    color: "#416450",
     fontWeight: "800",
     textAlign: "center",
     marginTop: 4,
@@ -7792,29 +8127,29 @@ const styles = StyleSheet.create({
   mealDailyGrid: { gap: 10 },
   mealWeekGrid: { gap: 12, paddingBottom: 8, paddingRight: 4 },
   weekShoppingToolbar: { alignItems: "flex-start", gap: 8 },
-  weekShoppingNotice: { color: "#65596A", lineHeight: 20 },
+  weekShoppingNotice: { color: "#596A5E", lineHeight: 20 },
   mealDayColumn: {
     width: 238,
     gap: 9,
     borderRadius: 22,
     padding: 12,
-    backgroundColor: "#FAF6FA",
+    backgroundColor: "#FAF9F6",
     borderWidth: 1,
-    borderColor: "#EADFEB",
+    borderColor: "#DDD8C9",
   },
   mealDayColumnToday: {
-    backgroundColor: "#F2E6F5",
-    borderColor: "#CDB3DF",
+    backgroundColor: "#F2EFE9",
+    borderColor: "#4D7A5A",
   },
   mealDayName: {
-    color: "#8665A7",
+    color: "#416450",
     fontSize: 13,
     fontWeight: "900",
     textAlign: "center",
     textTransform: "uppercase",
   },
   mealDayDate: {
-    color: "#49384F",
+    color: "#283B32",
     fontSize: 17,
     fontWeight: "800",
     textAlign: "center",
@@ -7827,13 +8162,13 @@ const styles = StyleSheet.create({
     padding: 14,
     borderWidth: 1,
     borderLeftWidth: 5,
-    borderColor: "#EAE0EB",
-    backgroundColor: "#FFFDFE",
+    borderColor: "#EBE8E0",
+    backgroundColor: "#FFFDF7",
     justifyContent: "space-between",
   },
   mealSlotCardWeek: { minHeight: 86, padding: 11, borderLeftWidth: 3 },
-  mealSlotBreakfast: { borderLeftColor: "#E9AFC8" },
-  mealSlotLunch: { borderLeftColor: "#BDA8DB" },
+  mealSlotBreakfast: { borderLeftColor: "#DFCCB9" },
+  mealSlotLunch: { borderLeftColor: "#4D7A5A" },
   mealSlotSnack: { borderLeftColor: "#E9BC91" },
   mealSlotDinner: { borderLeftColor: "#9FC9B8" },
   mealSlotHeader: {
@@ -7844,21 +8179,21 @@ const styles = StyleSheet.create({
   },
   mealSlotIdentity: { flexDirection: "row", alignItems: "center", gap: 9 },
   mealSlotIcon: { width: 34, height: 34, alignItems: "center", justifyContent: "center", borderRadius: 12 },
-  mealSlotIconBreakfast: { backgroundColor: "#F9E3EC" },
-  mealSlotIconLunch: { backgroundColor: "#EBE2F4" },
+  mealSlotIconBreakfast: { backgroundColor: "#F4EEE8" },
+  mealSlotIconLunch: { backgroundColor: "#F0EDE6" },
   mealSlotIconSnack: { backgroundColor: "#FAE9D9" },
   mealSlotIconDinner: { backgroundColor: "#E2F0EA" },
-  mealSlotIconText: { color: "#705677", fontSize: 16, fontWeight: "900" },
-  mealSlotLabel: { color: "#59445F", fontSize: 15, fontWeight: "900" },
-  mealSlotAction: { color: "#8665A7", fontSize: 12, fontWeight: "800" },
+  mealSlotIconText: { color: "#53735D", fontSize: 16, fontWeight: "900" },
+  mealSlotLabel: { color: "#445F4C", fontSize: 15, fontWeight: "900" },
+  mealSlotAction: { color: "#416450", fontSize: 12, fontWeight: "800" },
   mealSlotTitle: {
-    color: "#49384F",
+    color: "#283B32",
     fontSize: 17,
     fontWeight: "800",
     lineHeight: 23,
     marginTop: 6,
   },
-  mealSlotPlaceholder: { color: "#9A8B9C", fontSize: 13, marginTop: 10, marginLeft: 43 },
+  mealSlotPlaceholder: { color: "#5A6C60", fontSize: 13, marginTop: 10, marginLeft: 43 },
   mealDishRow: {
     minHeight: 58,
     flexDirection: "row",
@@ -7866,12 +8201,12 @@ const styles = StyleSheet.create({
     gap: 10,
     paddingVertical: 6,
     borderBottomWidth: 1,
-    borderBottomColor: "rgba(111, 78, 115, .10)",
+    borderBottomColor: "rgba(65, 81, 69, .10)",
   },
-  mealDishRecipe: { color: "#8665A7", fontSize: 11, fontWeight: "700", marginTop: 2 },
-  mealDishChevron: { color: "#8665A7", fontSize: 25, fontWeight: "500" },
+  mealDishRecipe: { color: "#416450", fontSize: 11, fontWeight: "700", marginTop: 2 },
+  mealDishChevron: { color: "#416450", fontSize: 25, fontWeight: "500" },
   mealEditorDate: {
-    color: "#866F88",
+    color: "#596E5F",
     fontWeight: "700",
     marginBottom: 4,
     textTransform: "capitalize",
@@ -7885,9 +8220,9 @@ const styles = StyleSheet.create({
   },
   recipeBook: { gap: 18 },
   recipeBookHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 14 },
-  recipeBookHint: { flex: 1, minWidth: 220, color: "#817284", lineHeight: 20 },
-  recipeBookTitle: { color: "#49384F", fontSize: 24, fontWeight: "900" },
-  recipeBookSubtitle: { color: "#817284", lineHeight: 20, marginTop: 4, maxWidth: 620 },
+  recipeBookHint: { flex: 1, minWidth: 220, color: "#5C6659", lineHeight: 20 },
+  recipeBookTitle: { color: "#283B32", fontSize: 24, fontWeight: "900" },
+  recipeBookSubtitle: { color: "#5C6659", lineHeight: 20, marginTop: 4, maxWidth: 620 },
   recipeGrid: { flexDirection: "row", flexWrap: "wrap", gap: 12 },
   recipeCard: {
     width: 280,
@@ -7895,35 +8230,35 @@ const styles = StyleSheet.create({
     minHeight: 160,
     borderRadius: 20,
     padding: 18,
-    backgroundColor: "#FFFDFE",
+    backgroundColor: "#FFFDF7",
     borderWidth: 1,
-    borderColor: "#EADFEB",
+    borderColor: "#DDD8C9",
   },
   recipeCardTop: { flexDirection: "row", alignItems: "flex-start", gap: 8 },
-  recipeCardTitle: { flex: 1, color: "#49384F", fontSize: 19, fontWeight: "900" },
-  recipeCardArrow: { color: "#9A6FA6", fontSize: 26 },
-  recipeCardMeta: { color: "#8665A7", fontWeight: "800", marginTop: 12 },
-  recipeIngredientPreview: { color: "#7D6E82", lineHeight: 20, marginTop: 12 },
-  recipeShoppingButton: { minHeight: 42, justifyContent: "center", alignItems: "center", marginTop: 14, paddingHorizontal: 12, borderRadius: 13, backgroundColor: "#EDE2F4" },
-  recipeShoppingButtonText: { color: "#76518D", fontWeight: "900", fontSize: 13 },
-  recipeEmpty: { alignItems: "center", padding: 36, borderRadius: 22, backgroundColor: "#F8F1F7" },
+  recipeCardTitle: { flex: 1, color: "#283B32", fontSize: 19, fontWeight: "900" },
+  recipeCardArrow: { color: "#4D7A5A", fontSize: 26 },
+  recipeCardMeta: { color: "#416450", fontWeight: "800", marginTop: 12 },
+  recipeIngredientPreview: { color: "#5B6658", lineHeight: 20, marginTop: 12 },
+  recipeShoppingButton: { minHeight: 42, justifyContent: "center", alignItems: "center", marginTop: 14, paddingHorizontal: 12, borderRadius: 13, backgroundColor: "#F0EDE6" },
+  recipeShoppingButtonText: { color: "#365642", fontWeight: "900", fontSize: 13 },
+  recipeEmpty: { alignItems: "center", padding: 36, borderRadius: 22, backgroundColor: "#F6F0E5" },
   recipePicker: { gap: 8, paddingVertical: 4, paddingRight: 8 },
-  recipePickerChip: { minHeight: 42, justifyContent: "center", paddingHorizontal: 13, borderRadius: 14, backgroundColor: "#F1EAF2", borderWidth: 1, borderColor: "transparent" },
-  recipePickerChipActive: { backgroundColor: "#E3D1EB", borderColor: "#B895C6" },
-  recipePickerText: { color: "#624B69", fontWeight: "800" },
-  recipeMealPreview: { padding: 13, borderRadius: 15, backgroundColor: "#F6EEF7" },
-  recipeMealPreviewTitle: { color: "#604668", fontWeight: "900" },
-  recipeMealPreviewText: { color: "#817284", lineHeight: 19, marginTop: 5 },
+  recipePickerChip: { minHeight: 42, justifyContent: "center", paddingHorizontal: 13, borderRadius: 14, backgroundColor: "#F2F0EA", borderWidth: 1, borderColor: "transparent" },
+  recipePickerChipActive: { backgroundColor: "#E6E1D6", borderColor: "#4D7A5A" },
+  recipePickerText: { color: "#4B6954", fontWeight: "800" },
+  recipeMealPreview: { padding: 13, borderRadius: 15, backgroundColor: "#F5F4F0" },
+  recipeMealPreviewTitle: { color: "#466850", fontWeight: "900" },
+  recipeMealPreviewText: { color: "#5C6659", lineHeight: 19, marginTop: 5 },
   recipeModalCard: { maxHeight: "94%" },
   recipeForm: { gap: 9, paddingBottom: 10 },
   recipeNumbersRow: { flexDirection: "row", gap: 10 },
   recipeIngredientHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 10, marginTop: 6 },
-  recipeFormTitle: { color: "#49384F", fontSize: 17, fontWeight: "900" },
+  recipeFormTitle: { color: "#283B32", fontSize: 17, fontWeight: "900" },
   recipeIngredientRow: { flexDirection: "row", alignItems: "center", gap: 6, flexWrap: "wrap" },
   recipeIngredientName: { flex: 1, minWidth: 150 },
   recipeQuantityInput: { width: 78 },
   recipeUnitInput: { width: 86 },
-  recipeIngredientRemove: { width: 44, height: 44, alignItems: "center", justifyContent: "center", borderRadius: 13, backgroundColor: "#F6E2E7" },
+  recipeIngredientRemove: { width: 44, height: 44, alignItems: "center", justifyContent: "center", borderRadius: 13, backgroundColor: "#F3ECE5" },
   recipeDescriptionInput: { minHeight: 120, textAlignVertical: "top" },
   monthHeader: {
     flexDirection: "row",
@@ -7996,7 +8331,7 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: "#ECEAE3",
   },
-  agendaEntryMeta: { color: "#837486", marginTop: 4 },
+  agendaEntryMeta: { color: "#61665B", marginTop: 4 },
   entryMarker: {
     width: 5,
     height: 38,
@@ -8017,9 +8352,9 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     paddingHorizontal: 13,
     borderRadius: 14,
-    backgroundColor: "#E7D7F2",
+    backgroundColor: "#DCE9DB",
   },
-  taskBoardCreateText: { color: "#634978", fontWeight: "900" },
+  taskBoardCreateText: { color: "#4A7758", fontWeight: "900" },
   taskBoardPicker: { gap: 8, paddingRight: 12 },
   taskBoardChip: {
     minHeight: 44,
@@ -8028,19 +8363,19 @@ const styles = StyleSheet.create({
     gap: 7,
     paddingHorizontal: 13,
     borderRadius: 15,
-    backgroundColor: "#F5EEF6",
+    backgroundColor: "#F5F3EF",
     borderWidth: 1,
-    borderColor: "#E8DCE9",
+    borderColor: "#E9E5DC",
   },
   taskBoardChipActive: {
-    backgroundColor: "#DCC9E5",
-    borderColor: "#C5A9D2",
+    backgroundColor: "#E0DBCE",
+    borderColor: "#4D7A5A",
   },
-  taskBoardChipText: { color: "#5E4864", fontWeight: "800" },
+  taskBoardChipText: { color: "#486450", fontWeight: "800" },
   taskBoardChipCount: {
     minWidth: 22,
     textAlign: "center",
-    color: "#755B78",
+    color: "#56715E",
     fontSize: 11,
     fontWeight: "900",
     paddingVertical: 3,
@@ -8054,20 +8389,20 @@ const styles = StyleSheet.create({
     gap: 12,
     padding: 18,
     borderRadius: 20,
-    backgroundColor: "#F6EAF4",
+    backgroundColor: "#F3F1ED",
     borderWidth: 1,
-    borderColor: "#E8D8E8",
+    borderColor: "#E7E3D9",
   },
-  agendaBoardTitle: { color: "#49384F", fontSize: 20, fontWeight: "900" },
-  agendaBoardSubtitle: { color: "#7C687D", marginTop: 4, lineHeight: 19 },
+  agendaBoardTitle: { color: "#283B32", fontSize: 20, fontWeight: "900" },
+  agendaBoardSubtitle: { color: "#5A6D60", marginTop: 4, lineHeight: 19 },
   agendaBoardTotal: {
-    color: "#704E74",
+    color: "#4E7459",
     fontSize: 12,
     fontWeight: "900",
     paddingHorizontal: 11,
     paddingVertical: 7,
     borderRadius: 999,
-    backgroundColor: "#E7D7F2",
+    backgroundColor: "#DCE9DB",
   },
   taskBoardSummaryActions: { alignItems: "flex-end", gap: 7 },
   taskBoardDeleteButton: {
@@ -8075,11 +8410,11 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     paddingHorizontal: 10,
     borderRadius: 12,
-    backgroundColor: "#F8E2E9",
+    backgroundColor: "#F4EDE6",
   },
-  taskBoardDeleteText: { color: "#A34F69", fontSize: 12, fontWeight: "900" },
+  taskBoardDeleteText: { color: "#964431", fontSize: 12, fontWeight: "900" },
   agendaSectionTitle: {
-    color: "#49384F",
+    color: "#283B32",
     fontSize: 15,
     fontWeight: "900",
     marginTop: 2,
@@ -8104,10 +8439,10 @@ const styles = StyleSheet.create({
   agendaEventTitle: { color: "#563F36", fontSize: 15, fontWeight: "800" },
   agendaEventTime: { color: "#8C7568", fontSize: 12, fontWeight: "700" },
   agendaBoardEmpty: {
-    color: "#897789",
+    color: "#5A6C60",
     padding: 14,
     borderRadius: 14,
-    backgroundColor: "#FAF6FA",
+    backgroundColor: "#FAF9F6",
   },
   agendaColumns: { alignItems: "flex-start", gap: 12, paddingBottom: 8 },
   agendaColumn: {
@@ -8116,11 +8451,11 @@ const styles = StyleSheet.create({
     padding: 11,
     borderRadius: 19,
     borderWidth: 1,
-    borderColor: "#E9DFE9",
+    borderColor: "#EAE7DE",
   },
   agendaColumnPending: { backgroundColor: "#FBF3E9" },
-  agendaColumnInProgress: { backgroundColor: "#F1E9F6" },
-  agendaColumnPostponed: { backgroundColor: "#F9ECEF" },
+  agendaColumnInProgress: { backgroundColor: "#F3F1EC" },
+  agendaColumnPostponed: { backgroundColor: "#F7F3EE" },
   agendaColumnCompleted: { backgroundColor: "#EAF3ED" },
   agendaColumnHeader: {
     minHeight: 38,
@@ -8130,11 +8465,11 @@ const styles = StyleSheet.create({
     gap: 8,
     paddingHorizontal: 3,
   },
-  agendaColumnTitle: { color: "#59495D", fontSize: 14, fontWeight: "900" },
+  agendaColumnTitle: { color: "#495D4F", fontSize: 14, fontWeight: "900" },
   agendaColumnCount: {
     minWidth: 27,
     textAlign: "center",
-    color: "#705D73",
+    color: "#596E5F",
     fontSize: 12,
     fontWeight: "900",
     paddingVertical: 5,
@@ -8142,7 +8477,7 @@ const styles = StyleSheet.create({
     backgroundColor: "rgba(255,255,255,0.72)",
   },
   agendaColumnEmpty: {
-    color: "#907F90",
+    color: "#5A6C60",
     textAlign: "center",
     paddingVertical: 34,
   },
@@ -8150,10 +8485,10 @@ const styles = StyleSheet.create({
     gap: 10,
     padding: 13,
     borderRadius: 15,
-    backgroundColor: "#FFFDFE",
+    backgroundColor: "#FFFDF7",
     borderWidth: 1,
-    borderColor: "#E9DFE9",
-    shadowColor: "#4D3D51",
+    borderColor: "#EAE7DE",
+    shadowColor: "#3D5143",
     shadowOpacity: 0.06,
     shadowRadius: 7,
     shadowOffset: { width: 0, height: 3 },
@@ -8165,7 +8500,7 @@ const styles = StyleSheet.create({
   },
   agendaTaskTitle: {
     flex: 1,
-    color: "#49384F",
+    color: "#283B32",
     fontSize: 15,
     fontWeight: "900",
     lineHeight: 20,
@@ -8177,10 +8512,10 @@ const styles = StyleSheet.create({
     paddingHorizontal: 7,
     paddingVertical: 4,
     borderRadius: 999,
-    backgroundColor: "#F0EDF0",
+    backgroundColor: "#F2F0EB",
   },
   agendaPriorityHigh: { color: "#94612C", backgroundColor: "#F8E8D4" },
-  agendaPriorityUrgent: { color: "#A34F69", backgroundColor: "#F8E2E9" },
+  agendaPriorityUrgent: { color: "#964431", backgroundColor: "#F4EDE6" },
   agendaTaskDescription: { color: "#7B6D7C", fontSize: 12, lineHeight: 18 },
   agendaTaskBoardButton: {
     minHeight: 36,
@@ -8188,9 +8523,9 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     paddingHorizontal: 10,
     borderRadius: 11,
-    backgroundColor: "#F2EAF4",
+    backgroundColor: "#F3F1EB",
   },
-  agendaTaskBoardText: { color: "#6B5270", fontSize: 11, fontWeight: "800" },
+  agendaTaskBoardText: { color: "#52705B", fontSize: 11, fontWeight: "800" },
   agendaTaskMetaRow: {
     flexDirection: "row",
     alignItems: "center",
@@ -8208,14 +8543,14 @@ const styles = StyleSheet.create({
     height: 6,
     overflow: "hidden",
     borderRadius: 999,
-    backgroundColor: "#EEE7EF",
+    backgroundColor: "#F0EDE6",
   },
   agendaChecklistProgress: {
     height: "100%",
     borderRadius: 999,
     backgroundColor: "#8DB79D",
   },
-  agendaChecklistText: { color: "#786A79", fontSize: 11, fontWeight: "800" },
+  agendaChecklistText: { color: "#5A6C60", fontSize: 11, fontWeight: "800" },
   agendaMoveRow: { flexDirection: "row", gap: 8 },
   agendaMoveButton: {
     flex: 1,
@@ -8223,9 +8558,9 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
     borderRadius: 12,
-    backgroundColor: "#F1E8F4",
+    backgroundColor: "#EEEBDF",
   },
-  agendaMoveButtonText: { color: "#674F6D", fontSize: 20, fontWeight: "900" },
+  agendaMoveButtonText: { color: "#4F6D58", fontSize: 20, fontWeight: "900" },
   taskBoardTemplates: { flexDirection: "row", flexWrap: "wrap", gap: 7 },
   taskBoardTemplateChip: {
     minWidth: 140,
@@ -8233,16 +8568,16 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     paddingHorizontal: 12,
     borderRadius: 14,
-    backgroundColor: "#F1E8F4",
+    backgroundColor: "#EEEBDF",
     borderWidth: 1,
     borderColor: "transparent",
   },
   taskBoardTemplateChipActive: {
-    backgroundColor: "#DCC9E5",
-    borderColor: "#BD9CCB",
+    backgroundColor: "#E0DBCE",
+    borderColor: "#4D7A5A",
   },
-  taskBoardTemplateText: { color: "#654E6B", fontWeight: "800" },
-  taskBoardTemplateCount: { color: "#846D87", fontSize: 11, marginTop: 3 },
+  taskBoardTemplateText: { color: "#4E6B57", fontWeight: "800" },
+  taskBoardTemplateCount: { color: "#596E5F", fontSize: 11, marginTop: 3 },
   taskBoardAssignmentOption: {
     minHeight: 48,
     flexDirection: "row",
@@ -8250,15 +8585,15 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     paddingHorizontal: 14,
     borderRadius: 14,
-    backgroundColor: "#F8F3F8",
+    backgroundColor: "#F8F6F3",
     borderWidth: 1,
-    borderColor: "#EADFEB",
+    borderColor: "#DDD8C9",
   },
   taskBoardAssignmentOptionActive: {
-    backgroundColor: "#E7D7F2",
-    borderColor: "#CDB3DF",
+    backgroundColor: "#DCE9DB",
+    borderColor: "#4D7A5A",
   },
-  taskBoardAssignmentText: { color: "#58465D", fontWeight: "800" },
+  taskBoardAssignmentText: { color: "#465D4D", fontWeight: "800" },
   multiline: { minHeight: 92, textAlignVertical: "top" },
   assignees: { flexGrow: 0, marginBottom: 14 },
   memberChip: {
@@ -8279,24 +8614,24 @@ const styles = StyleSheet.create({
     gap: 16,
     padding: 20,
     borderRadius: 22,
-    backgroundColor: "#F3E7F4",
+    backgroundColor: "#F2EFE9",
     borderWidth: 1,
-    borderColor: "#E6D7E8",
+    borderColor: "#E7E3D8",
   },
-  taskOverviewTitle: { color: "#49384F", fontSize: 24, fontWeight: "900" },
-  taskOverviewSubtitle: { color: "#7D6E82", lineHeight: 20, marginTop: 5, maxWidth: 680 },
-  taskOverviewProgress: { minWidth: 86, alignItems: "center", padding: 12, borderRadius: 18, backgroundColor: "#FFF9FC" },
-  taskOverviewProgressValue: { color: "#76518D", fontSize: 25, fontWeight: "900" },
-  taskOverviewProgressLabel: { color: "#8B778E", fontSize: 11, fontWeight: "800" },
+  taskOverviewTitle: { color: "#283B32", fontSize: 24, fontWeight: "900" },
+  taskOverviewSubtitle: { color: "#5B6658", lineHeight: 20, marginTop: 5, maxWidth: 680 },
+  taskOverviewProgress: { minWidth: 86, alignItems: "center", padding: 12, borderRadius: 18, backgroundColor: "#FDFBFA" },
+  taskOverviewProgressValue: { color: "#365642", fontSize: 25, fontWeight: "900" },
+  taskOverviewProgressLabel: { color: "#5A6D60", fontSize: 11, fontWeight: "800" },
   taskFilterRow: { gap: 8, paddingRight: 10 },
-  taskFilterChip: { minHeight: 44, flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 14, borderRadius: 16, backgroundColor: "#F2EBF2", borderWidth: 1, borderColor: "transparent" },
-  taskFilterChipActive: { backgroundColor: "#DDC8E6", borderColor: "#B895C6" },
-  taskFilterText: { color: "#78677B", fontWeight: "800" },
-  taskFilterTextActive: { color: "#533C5B", fontWeight: "900" },
-  taskFilterCount: { minWidth: 23, paddingHorizontal: 6, paddingVertical: 3, borderRadius: 999, overflow: "hidden", textAlign: "center", color: "#7F6D82", backgroundColor: "#FFFDFE", fontSize: 11, fontWeight: "900" },
-  taskFilterCountActive: { color: "#604668", backgroundColor: "#F8F0FA" },
+  taskFilterChip: { minHeight: 44, flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 14, borderRadius: 16, backgroundColor: "#F2F0EB", borderWidth: 1, borderColor: "transparent" },
+  taskFilterChipActive: { backgroundColor: "#E0DBCE", borderColor: "#4D7A5A" },
+  taskFilterText: { color: "#5A6C60", fontWeight: "800" },
+  taskFilterTextActive: { color: "#3C5B45", fontWeight: "900" },
+  taskFilterCount: { minWidth: 23, paddingHorizontal: 6, paddingVertical: 3, borderRadius: 999, overflow: "hidden", textAlign: "center", color: "#5A6C60", backgroundColor: "#FFFDF7", fontSize: 11, fontWeight: "900" },
+  taskFilterCountActive: { color: "#466850", backgroundColor: "#F7F6F3" },
   taskSimpleList: { flexDirection: "row", flexWrap: "wrap", gap: 12 },
-  taskEmptyState: { alignItems: "center", padding: 38, borderRadius: 22, backgroundColor: "#F8F1F7" },
+  taskEmptyState: { alignItems: "center", padding: 38, borderRadius: 22, backgroundColor: "#F6F0E5" },
   taskListsScroll: { gap: 12, paddingBottom: 40, paddingRight: 4 },
   taskListColumn: {
     width: 320,
@@ -8306,7 +8641,7 @@ const styles = StyleSheet.create({
     padding: 12,
     borderRadius: 22,
     borderWidth: 1,
-    borderColor: "#E7DDE8",
+    borderColor: "#E9E5DC",
   },
   taskListHeader: {
     minHeight: 44,
@@ -8315,15 +8650,15 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     paddingHorizontal: 4,
   },
-  taskListTitle: { color: "#49384F", fontSize: 17, fontWeight: "900" },
+  taskListTitle: { color: "#283B32", fontSize: 17, fontWeight: "900" },
   taskListCount: {
     minWidth: 30,
     paddingHorizontal: 8,
     paddingVertical: 5,
     borderRadius: 999,
     overflow: "hidden",
-    backgroundColor: "#FFFDFE",
-    color: "#735B79",
+    backgroundColor: "#FFFDF7",
+    color: "#55725E",
     fontSize: 12,
     fontWeight: "900",
     textAlign: "center",
@@ -8331,12 +8666,12 @@ const styles = StyleSheet.create({
   taskListCard: { width: "100%", padding: 16 },
   taskListCardWide: { width: "48.8%", flexGrow: 1 },
   taskListItems: { gap: 12, paddingBottom: 4 },
-  taskListMeta: { color: "#837486", fontSize: 12, marginTop: 5 },
-  taskChecklistSummary: { minHeight: 44, flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 10, marginTop: 12, paddingHorizontal: 12, borderRadius: 13, backgroundColor: "#F7F1F7" },
-  taskChecklistSummaryText: { color: "#746377", fontSize: 12, fontWeight: "700" },
-  taskChecklistSummaryAction: { color: "#8665A7", fontSize: 12, fontWeight: "900" },
+  taskListMeta: { color: "#61665B", fontSize: 12, marginTop: 5 },
+  taskChecklistSummary: { minHeight: 44, flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 10, marginTop: 12, paddingHorizontal: 12, borderRadius: 13, backgroundColor: "#F7F5F1" },
+  taskChecklistSummaryText: { color: "#5A6D60", fontSize: 12, fontWeight: "700" },
+  taskChecklistSummaryAction: { color: "#416450", fontSize: 12, fontWeight: "900" },
   taskListEmpty: {
-    color: "#8B7A8D",
+    color: "#5A6C60",
     textAlign: "center",
     paddingHorizontal: 16,
     paddingVertical: 28,
@@ -8402,11 +8737,11 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
     gap: 8,
-    backgroundColor: "#8665A7",
+    backgroundColor: "#416450",
     borderRadius: 18,
     padding: 15,
     marginBottom: 20,
-    shadowColor: "#76518D",
+    shadowColor: "#365642",
     shadowOffset: { width: 0, height: 5 },
     shadowOpacity: 0.18,
     shadowRadius: 12,
@@ -8416,7 +8751,7 @@ const styles = StyleSheet.create({
   createButtonText: { color: "#FFF", fontWeight: "800", fontSize: 15 },
   modalBackdrop: {
     flex: 1,
-    backgroundColor: "rgba(57,42,63,.38)",
+    backgroundColor: "rgba(40,53,45,.38)",
     alignItems: "center",
     justifyContent: "center",
     padding: 20,
@@ -8424,7 +8759,7 @@ const styles = StyleSheet.create({
   modalCard: {
     width: "100%",
     maxWidth: 520,
-    backgroundColor: "#FCF7FB",
+    backgroundColor: "#FAF6ED",
     borderRadius: 24,
     padding: 22,
     gap: 10,
@@ -8454,7 +8789,7 @@ const styles = StyleSheet.create({
   fieldLabel: {
     fontSize: 13,
     fontWeight: "700",
-    color: "#766779",
+    color: "#586455",
     marginTop: 6,
   },
   modalActions: {
@@ -8526,23 +8861,22 @@ const styles = StyleSheet.create({
   },
   inventoryContent: { gap: 20, paddingBottom: 40 },
   inventoryDeleteAction: { alignSelf: "flex-start", marginTop: 10 },
-  productCreationFields: { flexGrow: 0, maxHeight: 340 },
-  inventoryOverview: { flexDirection: "row", alignItems: "center", gap: 14, padding: 20, borderRadius: 22, backgroundColor: "#EEE3F5", borderWidth: 1, borderColor: "#DECBE8" },
-  inventoryOverviewTitle: { color: "#49384F", fontSize: 23, fontWeight: "900", marginTop: 2 },
-  inventoryOverviewText: { color: "#7D6E82", fontWeight: "700", marginTop: 5 },
+  inventoryOverview: { flexDirection: "row", alignItems: "center", gap: 14, padding: 20, borderRadius: 22, backgroundColor: "#E6EEE3", borderWidth: 1, borderColor: "#E2DDD1" },
+  inventoryOverviewTitle: { color: "#283B32", fontSize: 23, fontWeight: "900", marginTop: 2 },
+  inventoryOverviewText: { color: "#5B6658", fontWeight: "700", marginTop: 5 },
   inventorySection: { gap: 10 },
   inventorySectionHeader: { flexDirection: "row", alignItems: "center", gap: 9, paddingHorizontal: 3 },
-  inventorySectionTitle: { color: "#59445F", fontSize: 18, fontWeight: "900" },
-  inventorySectionCount: { minWidth: 28, textAlign: "center", color: "#76518D", fontWeight: "900", paddingVertical: 4, paddingHorizontal: 8, borderRadius: 12, backgroundColor: "#EADBF3" },
+  inventorySectionTitle: { color: "#445F4C", fontSize: 18, fontWeight: "900" },
+  inventorySectionCount: { minWidth: 28, textAlign: "center", color: "#365642", fontWeight: "900", paddingVertical: 4, paddingHorizontal: 8, borderRadius: 12, backgroundColor: "#E0EBDE" },
   inventoryGrid: { flexDirection: "row", flexWrap: "wrap", gap: 12 },
-  inventoryCard: { width: "100%", padding: 16, borderRadius: 18, backgroundColor: "#FFFDFE", borderWidth: 1, borderColor: "#EADFEB" },
+  inventoryCard: { width: "100%", padding: 16, borderRadius: 18, backgroundColor: "#FFFDF7", borderWidth: 1, borderColor: "#DDD8C9" },
   inventoryCardWide: { width: "48%", flexGrow: 1 },
   inventoryCategoryChips: { gap: 8, paddingVertical: 4, paddingRight: 8 },
   inventoryCategoryOptions: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
-  inventoryCategoryChip: { minHeight: 42, justifyContent: "center", paddingHorizontal: 13, borderRadius: 14, backgroundColor: "#F3ECF4", borderWidth: 1, borderColor: "transparent" },
-  inventoryCategoryChipActive: { backgroundColor: "#E3D1EB", borderColor: "#B895C6" },
-  inventoryCategoryChipText: { color: "#766779", fontWeight: "700" },
-  inventoryCategoryChipTextActive: { color: "#604668", fontWeight: "900" },
+  inventoryCategoryChip: { minHeight: 42, justifyContent: "center", paddingHorizontal: 13, borderRadius: 14, backgroundColor: "#F3F1ED", borderWidth: 1, borderColor: "transparent" },
+  inventoryCategoryChipActive: { backgroundColor: "#E6E1D6", borderColor: "#4D7A5A" },
+  inventoryCategoryChipText: { color: "#586455", fontWeight: "700" },
+  inventoryCategoryChipTextActive: { color: "#466850", fontWeight: "900" },
   stockBadge: {
     minWidth: 68,
     alignItems: "center",
@@ -8584,9 +8918,9 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     paddingHorizontal: 11,
     borderRadius: 11,
-    backgroundColor: "#F8E8ED",
+    backgroundColor: "#F6F0EA",
   },
-  shoppingListDeleteText: { color: "#A34F69", fontWeight: "800" },
+  shoppingListDeleteText: { color: "#964431", fontWeight: "800" },
   shoppingItemsGrid: {
     flexDirection: "row",
     flexWrap: "wrap",
@@ -8601,8 +8935,8 @@ const styles = StyleSheet.create({
     padding: 14,
     borderRadius: 18,
     borderWidth: 1,
-    borderColor: "#EADFEB",
-    backgroundColor: "#FFFDFE",
+    borderColor: "#DDD8C9",
+    backgroundColor: "#FFFDF7",
   },
   shoppingItemCardWide: { width: "48%", flexGrow: 1 },
   shoppingItemHeader: {
@@ -8612,7 +8946,7 @@ const styles = StyleSheet.create({
   },
   shoppingName: {
     flex: 1,
-    color: "#4E4051",
+    color: "#405145",
     fontSize: 16,
     fontWeight: "800",
   },
@@ -8622,9 +8956,9 @@ const styles = StyleSheet.create({
     borderRadius: 999,
     backgroundColor: "#F4E9D9",
   },
-  shoppingStatusPurchased: { backgroundColor: "#EADDF0" },
+  shoppingStatusPurchased: { backgroundColor: "#ECE9E1" },
   shoppingStatusReceived: { backgroundColor: "#DDEEE5" },
-  shoppingStatusText: { color: "#655465", fontSize: 11, fontWeight: "800" },
+  shoppingStatusText: { color: "#546559", fontSize: 11, fontWeight: "800" },
   shoppingItemMeta: {
     flexDirection: "row",
     alignItems: "center",
@@ -8632,14 +8966,14 @@ const styles = StyleSheet.create({
     gap: 10,
   },
   shoppingQuantityBadge: {
-    color: "#654E6B",
+    color: "#4E6B57",
     fontWeight: "700",
     paddingHorizontal: 10,
     paddingVertical: 6,
     borderRadius: 10,
-    backgroundColor: "#F6EFF7",
+    backgroundColor: "#F6F4F0",
   },
-  shoppingPrice: { color: "#755B78", fontSize: 16, fontWeight: "900" },
+  shoppingPrice: { color: "#56715E", fontSize: 16, fontWeight: "900" },
   shoppingItemActions: {
     flexDirection: "row",
     alignItems: "stretch",
@@ -8662,9 +8996,9 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     paddingHorizontal: 8,
     borderRadius: 13,
-    backgroundColor: "#F1E8F4",
+    backgroundColor: "#EEEBDF",
   },
-  shoppingEditText: { color: "#654E6B", fontSize: 12, fontWeight: "800" },
+  shoppingEditText: { color: "#4E6B57", fontSize: 12, fontWeight: "800" },
   shoppingDeleteButton: {
     flex: 1,
     minHeight: 44,
@@ -8672,9 +9006,9 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
     paddingHorizontal: 8,
-    backgroundColor: "#F8E8ED",
+    backgroundColor: "#F6F0EA",
   },
-  shoppingDeleteText: { color: "#A34F69", fontSize: 12, fontWeight: "900" },
+  shoppingDeleteText: { color: "#964431", fontSize: 12, fontWeight: "900" },
   shoppingReceivedHelp: {
     color: "#47715B",
     fontSize: 12,
@@ -8685,7 +9019,7 @@ const styles = StyleSheet.create({
   },
   shoppingPresetModal: { maxHeight: "92%" },
   shoppingPresetContent: { gap: 10, paddingBottom: 4 },
-  shoppingPresetHelp: { color: "#766779", lineHeight: 20 },
+  shoppingPresetHelp: { color: "#586455", lineHeight: 20 },
   shoppingQuantityRow: {
     flexDirection: "row",
     alignItems: "center",
@@ -8697,10 +9031,10 @@ const styles = StyleSheet.create({
     borderRadius: 15,
     alignItems: "center",
     justifyContent: "center",
-    backgroundColor: "#EADDF0",
+    backgroundColor: "#ECE9E1",
   },
   shoppingQuantityButtonText: {
-    color: "#654E6B",
+    color: "#4E6B57",
     fontSize: 24,
     fontWeight: "800",
   },
@@ -8710,10 +9044,10 @@ const styles = StyleSheet.create({
     textAlign: "center",
     fontSize: 18,
     fontWeight: "800",
-    color: "#4E4051",
-    backgroundColor: "#FFFDFE",
+    color: "#405145",
+    backgroundColor: "#FFFDF7",
     borderWidth: 1,
-    borderColor: "#EADFEB",
+    borderColor: "#DDD8C9",
     borderRadius: 14,
   },
   shoppingUnitRow: { flexDirection: "row", flexWrap: "wrap", gap: 7 },
@@ -8722,17 +9056,17 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     paddingHorizontal: 13,
     borderRadius: 15,
-    backgroundColor: "#F1E8F4",
+    backgroundColor: "#EEEBDF",
   },
-  shoppingUnitChipActive: { backgroundColor: "#DCC9E5" },
-  shoppingUnitText: { color: "#725C76", fontWeight: "700" },
-  shoppingUnitTextActive: { color: "#4E3653", fontWeight: "900" },
+  shoppingUnitChipActive: { backgroundColor: "#E0DBCE" },
+  shoppingUnitText: { color: "#57705F", fontWeight: "700" },
+  shoppingUnitTextActive: { color: "#36533F", fontWeight: "900" },
   shoppingPresetGroup: {
     gap: 7,
     borderRadius: 16,
-    backgroundColor: "#FAF5FB",
+    backgroundColor: "#FAF9F6",
     borderWidth: 1,
-    borderColor: "#EADFEB",
+    borderColor: "#DDD8C9",
     overflow: "hidden",
   },
   shoppingPresetHeader: {
@@ -8743,12 +9077,12 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
   },
   shoppingPresetTitle: {
-    color: "#5C4861",
+    color: "#486150",
     fontSize: 13,
     fontWeight: "900",
     textTransform: "uppercase",
   },
-  shoppingPresetChevron: { color: "#755B78", fontSize: 22, fontWeight: "900" },
+  shoppingPresetChevron: { color: "#56715E", fontSize: 22, fontWeight: "900" },
   shoppingPresetItems: {
     flexDirection: "row",
     flexWrap: "wrap",
@@ -8761,17 +9095,17 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     paddingHorizontal: 12,
     borderRadius: 16,
-    backgroundColor: "#F1E8F4",
+    backgroundColor: "#EEEBDF",
     borderWidth: 1,
-    borderColor: "#E2D3E7",
+    borderColor: "#E5E0D5",
   },
   shoppingPresetChipAdded: {
     backgroundColor: "#E4F0E9",
     borderColor: "#C9DED1",
   },
-  shoppingPresetChipText: { color: "#654E6B", fontWeight: "700" },
+  shoppingPresetChipText: { color: "#4E6B57", fontWeight: "700" },
   shoppingPresetChipTextAdded: { color: "#47715B" },
-  shoppingDuplicate: { color: "#A34F69", fontSize: 12, marginTop: 2 },
+  shoppingDuplicate: { color: "#964431", fontSize: 12, marginTop: 2 },
   inventoryConfirmation: {
     minHeight: 58,
     flexDirection: "row",
@@ -8780,9 +9114,9 @@ const styles = StyleSheet.create({
     marginTop: 8,
     padding: 12,
     borderRadius: 14,
-    backgroundColor: "#F1EAF4",
+    backgroundColor: "#F3F1EB",
   },
-  inventoryConfirmationTitle: { color: "#4E4051", fontWeight: "800" },
+  inventoryConfirmationTitle: { color: "#405145", fontWeight: "800" },
   receiveButton: {
     marginTop: 14,
     padding: 12,
@@ -8793,40 +9127,40 @@ const styles = StyleSheet.create({
   receiveButtonText: { color: "#FFF", fontWeight: "800" },
   budgetContent: { gap: 14, paddingBottom: 48 },
   panelContent: { gap: 12, paddingBottom: 40 },
-  panelToolbar: { gap: 10, backgroundColor: "#FFFDFE", padding: 12, borderWidth: 1, borderColor: "#EDE2EF", borderRadius: 16 },
+  panelToolbar: { gap: 10, backgroundColor: "#FFFDF7", padding: 12, borderWidth: 1, borderColor: "#EEEBE3", borderRadius: 16 },
   panelFilters: { flexDirection: "row", flexWrap: "wrap", gap: 6 },
-  panelFilter: { minHeight: 44, justifyContent: "center", borderRadius: 12, borderWidth: 1, borderColor: "#ECE2EE", backgroundColor: "#F8F3F8", paddingHorizontal: 10 },
-  panelFilterActive: { backgroundColor: "#EADCF1", borderColor: "#CDB2D7" },
-  panelFilterText: { color: "#574160", fontWeight: "700" },
-  panelMeta: { color: "#6F6374", lineHeight: 20, marginTop: 4 },
-  panelPriority: { alignSelf: "flex-start", backgroundColor: "#F9E6EC", borderRadius: 10, color: "#873B59", fontWeight: "700", paddingHorizontal: 10, paddingVertical: 5, marginTop: 8 },
-  panelError: { alignItems: "flex-start", gap: 8, padding: 12, borderRadius: 12, backgroundColor: "#F9E8ED" },
-  panelErrorText: { color: "#873B59", lineHeight: 20 },
+  panelFilter: { minHeight: 44, justifyContent: "center", borderRadius: 12, borderWidth: 1, borderColor: "#EDEAE3", backgroundColor: "#F8F6F3", paddingHorizontal: 10 },
+  panelFilterActive: { backgroundColor: "#ECE9E1", borderColor: "#4D7A5A" },
+  panelFilterText: { color: "#41604A", fontWeight: "700" },
+  panelMeta: { color: "#5A6C60", lineHeight: 20, marginTop: 4 },
+  panelPriority: { alignSelf: "flex-start", backgroundColor: "#F5F0EA", borderRadius: 10, color: "#87513B", fontWeight: "700", paddingHorizontal: 10, paddingVertical: 5, marginTop: 8 },
+  panelError: { alignItems: "flex-start", gap: 8, padding: 12, borderRadius: 12, backgroundColor: "#F6F1EB" },
+  panelErrorText: { color: "#87513B", lineHeight: 20 },
   panelActionRow: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8, marginBottom: 10 },
   panelEditor: { gap: 8, paddingBottom: 12 },
-  panelChoiceList: { maxHeight: 160, borderRadius: 12, borderWidth: 1, borderColor: "#EDE2EF" },
-  panelChoice: { minHeight: 44, justifyContent: "center", paddingHorizontal: 12, borderBottomWidth: 1, borderColor: "#EDE2EF" },
+  panelChoiceList: { maxHeight: 160, borderRadius: 12, borderWidth: 1, borderColor: "#EEEBE3" },
+  panelChoice: { minHeight: 44, justifyContent: "center", paddingHorizontal: 12, borderBottomWidth: 1, borderColor: "#EEEBE3" },
   budgetMonthNavigation: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    backgroundColor: "#FFFDFE",
+    backgroundColor: "#FFFDF7",
     borderRadius: 18,
     padding: 8,
     borderWidth: 1,
-    borderColor: "#EADFEB",
+    borderColor: "#DDD8C9",
   },
   budgetMonthButton: {
     width: 44,
     height: 44,
     borderRadius: 22,
-    backgroundColor: "#F0E4F3",
+    backgroundColor: "#F0EDE7",
     alignItems: "center",
     justifyContent: "center",
   },
-  budgetMonthButtonText: { fontSize: 30, color: "#755B78", lineHeight: 32 },
+  budgetMonthButtonText: { fontSize: 30, color: "#56715E", lineHeight: 32 },
   budgetMonthTitle: {
-    color: "#3E3441",
+    color: "#344138",
     fontSize: 18,
     fontWeight: "800",
     textTransform: "capitalize",
@@ -8838,14 +9172,14 @@ const styles = StyleSheet.create({
     borderRadius: 18,
     padding: 16,
     borderWidth: 1,
-    borderColor: "#EADFEB",
+    borderColor: "#DDD8C9",
   },
   budgetIncomeCard: { backgroundColor: "#E9F4EE" },
-  budgetExpenseCard: { backgroundColor: "#F9E8ED" },
-  budgetSavingsCard: { backgroundColor: "#EFE7F7", width: "100%" },
-  budgetSummaryLabel: { color: "#766779", fontWeight: "700", fontSize: 13 },
+  budgetExpenseCard: { backgroundColor: "#F6F1EB" },
+  budgetSavingsCard: { backgroundColor: "#F3F1EB", width: "100%" },
+  budgetSummaryLabel: { color: "#586455", fontWeight: "700", fontSize: 13 },
   budgetSummaryValue: {
-    color: "#3E3441",
+    color: "#344138",
     fontWeight: "900",
     fontSize: 21,
     marginTop: 6,
@@ -8873,20 +9207,20 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     alignItems: "center",
     borderRadius: 15,
-    backgroundColor: "#F2D8E1",
+    backgroundColor: "#EFE5DB",
   },
-  budgetActionText: { color: "#4E4051", fontWeight: "800" },
+  budgetActionText: { color: "#405145", fontWeight: "800" },
   budgetCategoryRow: {
     flexDirection: "row",
     alignItems: "center",
     gap: 12,
     paddingVertical: 11,
     borderBottomWidth: 1,
-    borderBottomColor: "#EFE7EF",
+    borderBottomColor: "#F0EDE6",
   },
-  budgetCategoryTotal: { color: "#755B78", fontWeight: "900", fontSize: 16 },
-  budgetCategoryTrack: { height: 4, borderRadius: 2, backgroundColor: "#F1E8F2", overflow: "hidden", marginTop: 6 },
-  budgetCategoryFill: { height: "100%", backgroundColor: "#A887BB", borderRadius: 2 },
+  budgetCategoryTotal: { color: "#56715E", fontWeight: "900", fontSize: 16 },
+  budgetCategoryTrack: { height: 4, borderRadius: 2, backgroundColor: "#F1EFE9", overflow: "hidden", marginTop: 6 },
+  budgetCategoryFill: { height: "100%", backgroundColor: "#4D7A5A", borderRadius: 2 },
   budgetEntryActions: { flexDirection: "row", gap: 4, justifyContent: "flex-end", alignItems: "center" },
   budgetEntryRow: {
     flexDirection: "row",
@@ -8895,22 +9229,22 @@ const styles = StyleSheet.create({
     gap: 8,
     paddingVertical: 11,
     borderBottomWidth: 1,
-    borderBottomColor: "#EFE7EF",
+    borderBottomColor: "#F0EDE6",
   },
-  budgetEntryTitle: { color: "#3E3441", fontWeight: "800" },
+  budgetEntryTitle: { color: "#344138", fontWeight: "800" },
   budgetEntryAmount: { fontWeight: "900", fontSize: 15 },
   budgetPositive: { color: "#347054" },
-  budgetNegative: { color: "#A34F69" },
-  budgetNotes: { color: "#766779", fontSize: 12, marginTop: 3 },
+  budgetNegative: { color: "#964431" },
+  budgetNotes: { color: "#586455", fontSize: 12, marginTop: 3 },
   budgetDelete: {
     width: 44,
     height: 44,
     borderRadius: 22,
-    backgroundColor: "#F8E8ED",
+    backgroundColor: "#F6F0EA",
     alignItems: "center",
     justifyContent: "center",
   },
-  budgetDeleteText: { color: "#A34F69", fontSize: 24, lineHeight: 26 },
+  budgetDeleteText: { color: "#964431", fontSize: 24, lineHeight: 26 },
   budgetModalCard: { maxHeight: "92%" },
   budgetCategoryChips: { flexDirection: "row", flexWrap: "wrap", gap: 7 },
   budgetCategoryChip: {
@@ -8918,16 +9252,16 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     paddingHorizontal: 12,
     borderRadius: 16,
-    backgroundColor: "#EEE8EF",
+    backgroundColor: "#F0EDE7",
     borderWidth: 1,
     borderColor: "transparent",
   },
   budgetCategoryChipActive: {
-    backgroundColor: "#DDC8E6",
-    borderColor: "#A982B1",
+    backgroundColor: "#E0DBCE",
+    borderColor: "#4D7A5A",
   },
-  budgetCategoryChipText: { color: "#665668", fontWeight: "700" },
-  budgetCategoryChipTextActive: { color: "#4F3655" },
+  budgetCategoryChipText: { color: "#56685B", fontWeight: "700" },
+  budgetCategoryChipTextActive: { color: "#36553F" },
   multilineInput: { minHeight: 82, textAlignVertical: "top" },
   headerActions: {
     flexDirection: "row",
@@ -9094,25 +9428,25 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
     paddingVertical: 9,
     borderRadius: 16,
-    backgroundColor: "#F8EFF4",
+    backgroundColor: "#F8F3EF",
     borderWidth: 1,
-    borderColor: "#EBDCE7",
+    borderColor: "#EEE3D9",
   },
   secondaryAccessIcon: {
     width: 24,
-    color: "#9A6E91",
+    color: "#52755C",
     fontSize: 17,
     fontWeight: "900",
     textAlign: "center",
   },
   secondaryAccessWarning: {
-    backgroundColor: "#F8DFE6",
-    borderColor: "#EDC4D1",
+    backgroundColor: "#F3ECE4",
+    borderColor: "#E7D9CA",
   },
-  secondaryAccessText: { fontWeight: "700", color: "#755B78" },
-  notificationHelp: { color: "#766779", lineHeight: 19, marginBottom: 14 },
+  secondaryAccessText: { fontWeight: "700", color: "#56715E" },
+  notificationHelp: { color: "#586455", lineHeight: 19, marginBottom: 14 },
   reminderError: { fontSize: 12, color: "#A3523F", marginTop: 6 },
-  scannerPage: { flex: 1, backgroundColor: "#FCF7FB", padding: 20 },
+  scannerPage: { flex: 1, backgroundColor: "#FAF6ED", padding: 20 },
   scanButton: {
     padding: 12,
     borderRadius: 14,

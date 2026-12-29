@@ -6,6 +6,11 @@ Este documento recoge los cambios relevantes de Home Manager. Se mantiene siguie
 
 ### Añadido
 
+- Pantalla Hoy con tareas vencidas y pendientes, agenda y menú del día. Permite completar o aplazar a mañana desde la misma lista.
+- Rutinas diarias, semanales y quincenales con una próxima tarea por rutina, listas de comprobación reutilizadas y opción de dejar de repetir.
+
+- Selectores de opciones habituales, fechas, horas, unidades y ubicaciones en los formularios del hogar. Compras permite repetir artículos, Menú reutiliza platos anteriores, Recetas añade ingredientes desde el inventario y Presupuesto recupera conceptos con su categoría.
+
 - Despliegue familiar de Expo web y la API bajo un mismo dominio, con proxy HTTPS y almacenamiento persistente.
 - Borrado confirmado de productos del inventario, con retirada de sus lotes y conservación de las recetas, compras y gastos.
 - Búsqueda en Inventario por nombre, ubicación o código y filtros por categoría y stock bajo.
@@ -23,6 +28,10 @@ Este documento recoge los cambios relevantes de Home Manager. Se mantiene siguie
 
 ### Cambiado
 
+- Paleta cálida de crema, arena y verde salvia con terracota para avisos, aplicada también al arranque y a los controles móviles.
+
+- La vista móvil concentra los accesos del hogar en «Más» y reduce el espacio de la cabecera, el formulario de acceso y la navegación.
+
 - La configuración móvil y los perfiles EAS usan `https://casa.troto.es` como servidor de la API, sin valores locales de reserva en el cliente publicado.
 - Las pantallas secundarias usan controles pastel, mensajes de error visibles y accesos contextuales, con opciones de 7, 14 y 30 días para revisar caducidades.
 - Restaurado el diseño anterior de la aplicación, con la cabecera pastel y los accesos rápidos visibles.
@@ -34,6 +43,10 @@ Este documento recoge los cambios relevantes de Home Manager. Se mantiene siguie
 - Tareas abandona la distribución tipo Trello y muestra una vista directa con resumen, filtros por estado, orden por fecha, tarjetas adaptables y checklists desplegables.
 
 ### Corregido
+
+- La app avisa si el servidor aún no admite rutinas o aplazamientos con fecha, antes de enviar cambios que una API anterior guardaría incompletos.
+
+- Las pestañas móviles reservan su propio espacio y respetan la zona segura del teléfono, incluidos los botones y gestos de navegación del sistema.
 
 - La validación horaria de recordatorios y las claves de ajustes de inventario respetan la regla de pureza de React.
 - El proxy de `casa.troto.es` reenvía `/api`, `/hubs` y `/health` al backend para el APK de Android, y mantiene el acceso de la web publicada por `/backend`.

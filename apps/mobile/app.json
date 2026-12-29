@@ -8,8 +8,8 @@
     "orientation": "portrait",
     "icon": "./assets/home-manager-icon.png",
     "userInterfaceStyle": "light",
-    "backgroundColor": "#FCF7FB",
-    "primaryColor": "#8665A7",
+    "backgroundColor": "#FAF6ED",
+    "primaryColor": "#416450",
     "runtimeVersion": {
       "policy": "appVersion"
     },
@@ -22,7 +22,7 @@
       "package": "com.oscar.homemanager",
       "versionCode": 1,
       "adaptiveIcon": {
-        "backgroundColor": "#FCF7FB",
+        "backgroundColor": "#FAF6ED",
         "foregroundImage": "./assets/home-manager-mark.png"
       },
       "predictiveBackGestureEnabled": false
@@ -36,7 +36,7 @@
       [
         "expo-notifications",
         {
-          "color": "#C184A4"
+          "color": "#9A5843"
         }
       ],
       [
@@ -50,7 +50,7 @@
       [
         "expo-splash-screen",
         {
-          "backgroundColor": "#FCF7FB",
+          "backgroundColor": "#FAF6ED",
           "image": "./assets/home-manager-mark.png",
           "imageWidth": 220
         }

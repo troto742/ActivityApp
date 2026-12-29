@@ -500,7 +500,7 @@ secured.MapDelete("/account", async (
         userId, soleHomeIds.Length, sharedHomeIds.Length);
     return Results.NoContent();
 });
-secured.MapGet("/homes", async (ClaimsPrincipal p, AppDbContext db) => await db.HomeMembers.Where(x => x.UserId == p.UserId()).Select(x => new { x.Home.Id, x.Home.Name, x.Role }).ToListAsync());
+secured.MapGet("/homes", async (ClaimsPrincipal p, AppDbContext db) => await db.HomeMembers.Where(x => x.UserId == p.UserId()).Select(x => new { x.Home.Id, x.Home.Name, x.Home.TimeZone, x.Role }).ToListAsync());
 secured.MapPost("/homes", async (CreateHomeRequest input, ClaimsPrincipal p, AppDbContext db) =>
 {
     var home = new Home { Name = input.Name.Trim(), TimeZone = input.TimeZone ?? "Europe/Madrid" }; db.Homes.Add(home); db.HomeMembers.Add(new HomeMember { Home = home, UserId = p.UserId(), Role = "Admin" });
@@ -681,7 +681,7 @@ secured.MapDelete("/homes/{homeId:guid}/task-boards/{boardId:guid}", async (Guid
 secured.MapGet("/homes/{homeId:guid}/tasks", async (Guid homeId, ClaimsPrincipal p, AppDbContext db) =>
 {
     if (!await IsMember(db, homeId, p.UserId())) return Results.Forbid();
-    return Results.Ok(await db.Tasks.Where(x => x.HomeId == homeId).OrderBy(x => x.DueAt).ThenByDescending(x => x.CreatedAt).Select(x => new { x.Id,x.HomeId,x.BoardId,x.CreatedById,x.CreatedAt,x.Title,x.Description,x.DueAt,x.Priority,x.Status,x.AssignedUserId,x.CompletedAt,checklist=x.Checklist.OrderBy(i=>i.Position).Select(i=>new{i.Id,i.Title,i.IsCompleted,i.Position}).ToList() }).ToListAsync());
+    return Results.Ok(await db.Tasks.Where(x => x.HomeId == homeId).OrderBy(x => x.DueAt).ThenByDescending(x => x.CreatedAt).Select(x => new { x.Id,x.HomeId,x.BoardId,x.CreatedById,x.CreatedAt,x.Title,x.Description,x.DueAt,x.Priority,x.Status,x.AssignedUserId,x.CompletedAt,x.RepeatEveryDays,checklist=x.Checklist.OrderBy(i=>i.Position).Select(i=>new{i.Id,i.Title,i.IsCompleted,i.Position}).ToList() }).ToListAsync());
 });
 secured.MapPost("/homes/{homeId:guid}/tasks", async (Guid homeId, CreateTaskRequest input, ClaimsPrincipal p, AppDbContext db) =>
 {
@@ -689,17 +689,77 @@ secured.MapPost("/homes/{homeId:guid}/tasks", async (Guid homeId, CreateTaskRequ
     if (input.AssignedUserId is not null && !await IsMember(db, homeId, input.AssignedUserId.Value)) return Results.BadRequest(new { message = "La persona asignada no pertenece al hogar." });
     if(input.BoardId is not null&&!await db.TaskBoards.AnyAsync(x=>x.Id==input.BoardId&&x.HomeId==homeId))return Results.BadRequest(new{message="El tablero no pertenece al hogar."});
     var task = new TaskItem { HomeId=homeId, BoardId=input.BoardId, CreatedById=p.UserId(), Title=input.Title.Trim(), Description=input.Description, DueAt=input.DueAt?.ToUniversalTime(), Priority=input.Priority ?? "Normal", AssignedUserId=input.AssignedUserId };
+    if (input.RepeatEveryDays is { } interval)
+    {
+        if (interval is not (1 or 7 or 14) || input.RoutineDate is not { } date ||
+            date.Year is < 1900 or > 9900 || input.RoutineTime is not { } time)
+            return Results.BadRequest(new { message = "Indica una fecha, una hora y una frecuencia válida para la rutina." });
+
+        var zone = TaskRecurrence.GetZone(await db.Homes.Where(x => x.Id == homeId).Select(x => x.TimeZone).SingleAsync());
+        task.RoutineDate = date;
+        task.RoutineTime = time;
+        task.RepeatEveryDays = interval;
+        task.DueAt = TaskRecurrence.ToUtc(date, time, zone);
+    }
     task.Checklist = (input.Checklist ?? []).Where(x => !string.IsNullOrWhiteSpace(x)).Select((title,index) => new TaskChecklistItem { Title=title.Trim(), Position=index }).ToList();
-    db.Tasks.Add(task); await db.SaveChangesAsync(); return Results.Created($"/api/homes/{homeId}/tasks/{task.Id}",new { task.Id,task.HomeId,task.BoardId,task.Title,task.Description,task.DueAt,task.Priority,task.Status,task.AssignedUserId,checklist=task.Checklist.Select(i=>new{i.Id,i.Title,i.IsCompleted,i.Position}) });
+    db.Tasks.Add(task); await db.SaveChangesAsync(); return Results.Created($"/api/homes/{homeId}/tasks/{task.Id}",new { task.Id,task.HomeId,task.BoardId,task.Title,task.Description,task.DueAt,task.Priority,task.Status,task.AssignedUserId,task.RepeatEveryDays,checklist=task.Checklist.Select(i=>new{i.Id,i.Title,i.IsCompleted,i.Position}) });
 });
 secured.MapPatch("/homes/{homeId:guid}/tasks/{taskId:guid}", async (Guid homeId, Guid taskId, UpdateTaskRequest input, ClaimsPrincipal p, AppDbContext db) =>
 {
     if (!await IsMember(db, homeId, p.UserId())) return Results.Forbid();
-    var task=await db.Tasks.SingleOrDefaultAsync(x=>x.Id==taskId&&x.HomeId==homeId); if(task is null)return Results.NotFound();
     if (input.AssignedUserId is not null && !await IsMember(db, homeId, input.AssignedUserId.Value)) return Results.BadRequest(new { message = "La persona asignada no pertenece al hogar." });
-    if(input.Title is not null)task.Title=input.Title.Trim(); if(input.Description is not null)task.Description=input.Description; if(input.DueAt.HasValue)task.DueAt=input.DueAt.Value.ToUniversalTime(); if(input.Priority is not null)task.Priority=input.Priority; if(input.AssignedUserId.HasValue)task.AssignedUserId=input.AssignedUserId;
-    if(input.Status is not null){if(input.Status is not ("Pending" or "InProgress" or "Completed" or "Postponed"))return Results.BadRequest(new{message="Estado de tarea no válido."});task.Status=input.Status;task.CompletedAt=input.Status=="Completed"?DateTimeOffset.UtcNow:null;if(input.Status=="Completed")await db.Reminders.Where(x=>x.HomeId==homeId&&x.TargetType=="Task"&&x.TargetId==taskId&&x.SentAt==null&&x.CancelledAt==null).ExecuteUpdateAsync(setters=>setters.SetProperty(x=>x.CancelledAt,DateTimeOffset.UtcNow));}
-    await db.SaveChangesAsync(); return Results.Ok(task);
+    if (input.Status is not (null or "Pending" or "InProgress" or "Completed" or "Postponed"))
+        return Results.BadRequest(new { message = "Estado de tarea no válido." });
+    if (input.PostponeTo is { } requestedDate &&
+        (input.Status != "Postponed" || requestedDate.Year is < 1900 or > 9900))
+        return Results.BadRequest(new { message = "Fecha de aplazamiento no válida." });
+
+    await using var transaction = await db.Database.BeginTransactionAsync();
+    var task = await db.Tasks.FromSqlInterpolated(
+        $"SELECT * FROM \"Tasks\" WHERE \"Id\" = {taskId} AND \"HomeId\" = {homeId} FOR UPDATE"
+    ).SingleOrDefaultAsync();
+    if (task is null) return Results.NotFound();
+    if (task.Status == "Completed" && (input.Status is not (null or "Completed") || input.StopRecurrence) &&
+        await db.Tasks.AnyAsync(x => x.HomeId == homeId && x.PreviousRoutineTaskId == taskId))
+        return Results.Conflict(new { message = "Esta rutina ya tiene una próxima tarea. Gestiona la próxima en Hoy." });
+
+    var now = DateTimeOffset.UtcNow;
+    var completing = input.Status == "Completed" && task.Status != "Completed";
+    var needsNext = completing && task.RepeatEveryDays is not null && !input.StopRecurrence;
+    var zone = needsNext || input.PostponeTo is not null
+        ? TaskRecurrence.GetZone(await db.Homes.Where(x => x.Id == homeId).Select(x => x.TimeZone).SingleAsync())
+        : TimeZoneInfo.Utc;
+    if (input.Title is not null) task.Title = input.Title.Trim();
+    if (input.Description is not null) task.Description = input.Description;
+    if (input.DueAt is { } dueAt) task.DueAt = dueAt.ToUniversalTime();
+    if (input.Priority is not null) task.Priority = input.Priority;
+    if (input.AssignedUserId is { } assignee) task.AssignedUserId = assignee;
+    if (input.StopRecurrence) task.RepeatEveryDays = null;
+    if (input.PostponeTo is { } tomorrow)
+    {
+        var time = task.DueAt is { } current
+            ? TimeOnly.FromDateTime(TimeZoneInfo.ConvertTime(current, zone).DateTime)
+            : new TimeOnly(18, 0);
+        task.DueAt = TaskRecurrence.ToUtc(tomorrow, time, zone);
+    }
+    if (input.Status is not null)
+    {
+        task.Status = input.Status;
+        task.CompletedAt = input.Status == "Completed" ? task.CompletedAt ?? now : null;
+    }
+    if (needsNext)
+    {
+        await db.Entry(task).Collection(x => x.Checklist).LoadAsync();
+        db.Tasks.Add(TaskRecurrence.Next(task, now, zone));
+    }
+    if (input.Status == "Completed" || input.PostponeTo is not null)
+        await db.Reminders.Where(x => x.HomeId == homeId && x.TargetType == "Task" && x.TargetId == taskId &&
+            x.SentAt == null && x.CancelledAt == null).ExecuteUpdateAsync(setters => setters.SetProperty(x => x.CancelledAt, now));
+
+    await db.SaveChangesAsync();
+    await transaction.CommitAsync();
+    return Results.Ok(new { task.Id, task.HomeId, task.BoardId, task.Title, task.Description, task.DueAt,
+        task.Priority, task.Status, task.AssignedUserId, task.CompletedAt, task.RepeatEveryDays });
 });
 secured.MapPatch("/homes/{homeId:guid}/tasks/{taskId:guid}/board", async (Guid homeId, Guid taskId, AssignTaskBoardRequest input, ClaimsPrincipal p, AppDbContext db) =>
 {
@@ -1605,7 +1665,7 @@ public partial class Program { }
 public record UpdateProductCategoryRequest(string Category);
 public record UpdateProductDetailsRequest(string Name, string? Location, decimal MinimumQuantity, string? Category);
 public record CreatedRefreshToken(string RawToken, RefreshToken Entity); public record RegisterRequest(string Name,string Email,string Password); public record LoginRequest(string Email,string Password); public record RefreshSessionRequest(string RefreshToken); public record PasswordResetRequest(string Email); public record PasswordResetConfirmRequest(string Token,string NewPassword); public record UpdateProfileRequest(string Name,string Email,string CurrentPassword); public record ChangePasswordRequest(string CurrentPassword,string NewPassword); public record DeleteAccountRequest(string Password,string Confirmation); public record CreateHomeRequest(string Name,string? TimeZone); public record InviteRequest(string Email); public record UpdateMemberRoleRequest(string Role); public record PushDeviceRequest(string ExpoPushToken,string Platform); public record CreateReminderRequest(string TargetType,Guid TargetId,DateTimeOffset ScheduledAt,string IdempotencyKey);
-public record TaskBoardTemplateCard(string Title,string? Description,string[] Checklist); public record CreateTaskBoardRequest(string Name,string? Description,string? Template=null); public record AssignTaskBoardRequest(Guid? BoardId); public record CreateTaskRequest(string Title,string? Description,DateTimeOffset? DueAt,string? Priority,Guid? AssignedUserId,string[]? Checklist,Guid? BoardId=null); public record UpdateTaskRequest(string? Title,string? Description,DateTimeOffset? DueAt,string? Priority,string? Status,Guid? AssignedUserId); public record AddChecklistItemRequest(string Title); public record ToggleChecklistItemRequest(bool IsCompleted); public record CreateEventRequest(string Title,DateTimeOffset StartsAt,DateTimeOffset? EndsAt,bool IsPrivate=false); public record CreateMealRequest(string Title,string MealType,DateOnly PlannedFor,Guid? RecipeId=null); public record CreateProductRequest(string Name,decimal Quantity,string Unit,decimal MinimumQuantity,string? Location,string? Barcode=null,string? Category=null); public record AssignBarcodeRequest(string Barcode); public record CreateShoppingListRequest(string Name); public record RecipeIngredientRequest(string Name,decimal Quantity,string Unit,Guid? ProductId); public record CreateRecipeRequest(string Name,string? Description,int Servings,int PreparationMinutes,RecipeIngredientRequest[] Ingredients); public record InventoryMovementRequest(decimal QuantityDelta,string Reason,string IdempotencyKey,bool UseBatches=false); public record CreateInventoryBatchRequest(decimal Quantity,DateOnly ExpiresOn,string? LotCode,string? Location,string IdempotencyKey); public record ConsumeInventoryBatchRequest(decimal Quantity,string IdempotencyKey); public record CreateShoppingItemRequest(string Name,decimal Quantity,string Unit,Guid? ProductId); public record UpdateShoppingItemRequest(bool IsPurchased,decimal? ActualPrice,string? BudgetCategory=null,bool ConfirmReceipt=false,string? Name=null,decimal? Quantity=null,string? Unit=null); public record ReceiveShoppingListRequest(string IdempotencyKey); public record CreateBudgetEntryRequest(string Type,string Category,string Description,decimal Amount,DateOnly OccurredOn,string? Notes); public record CreateIssueRequest(string Title,string? Description,string? Location,string? Priority,Guid? AssignedUserId); public record UpdateIssueRequest(string? Status,Guid? AssignedUserId); public record UpdateDocumentAccessRequest(bool IsPrivate,Guid[] AllowedUserIds);
+public record TaskBoardTemplateCard(string Title,string? Description,string[] Checklist); public record CreateTaskBoardRequest(string Name,string? Description,string? Template=null); public record AssignTaskBoardRequest(Guid? BoardId); public record CreateTaskRequest(string Title,string? Description,DateTimeOffset? DueAt,string? Priority,Guid? AssignedUserId,string[]? Checklist,Guid? BoardId=null, int? RepeatEveryDays=null, DateOnly? RoutineDate=null, TimeOnly? RoutineTime=null); public record UpdateTaskRequest(string? Title,string? Description,DateTimeOffset? DueAt,string? Priority,string? Status,Guid? AssignedUserId, DateOnly? PostponeTo=null, bool StopRecurrence=false); public record AddChecklistItemRequest(string Title); public record ToggleChecklistItemRequest(bool IsCompleted); public record CreateEventRequest(string Title,DateTimeOffset StartsAt,DateTimeOffset? EndsAt,bool IsPrivate=false); public record CreateMealRequest(string Title,string MealType,DateOnly PlannedFor,Guid? RecipeId=null); public record CreateProductRequest(string Name,decimal Quantity,string Unit,decimal MinimumQuantity,string? Location,string? Barcode=null,string? Category=null); public record AssignBarcodeRequest(string Barcode); public record CreateShoppingListRequest(string Name); public record RecipeIngredientRequest(string Name,decimal Quantity,string Unit,Guid? ProductId); public record CreateRecipeRequest(string Name,string? Description,int Servings,int PreparationMinutes,RecipeIngredientRequest[] Ingredients); public record InventoryMovementRequest(decimal QuantityDelta,string Reason,string IdempotencyKey,bool UseBatches=false); public record CreateInventoryBatchRequest(decimal Quantity,DateOnly ExpiresOn,string? LotCode,string? Location,string IdempotencyKey); public record ConsumeInventoryBatchRequest(decimal Quantity,string IdempotencyKey); public record CreateShoppingItemRequest(string Name,decimal Quantity,string Unit,Guid? ProductId); public record UpdateShoppingItemRequest(bool IsPurchased,decimal? ActualPrice,string? BudgetCategory=null,bool ConfirmReceipt=false,string? Name=null,decimal? Quantity=null,string? Unit=null); public record ReceiveShoppingListRequest(string IdempotencyKey); public record CreateBudgetEntryRequest(string Type,string Category,string Description,decimal Amount,DateOnly OccurredOn,string? Notes); public record CreateIssueRequest(string Title,string? Description,string? Location,string? Priority,Guid? AssignedUserId); public record UpdateIssueRequest(string? Status,Guid? AssignedUserId); public record UpdateDocumentAccessRequest(bool IsPrivate,Guid[] AllowedUserIds);
 static class ClaimsExtensions
 {
     public static Guid UserId(this ClaimsPrincipal principal)

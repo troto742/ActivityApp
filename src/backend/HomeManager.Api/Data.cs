@@ -14,7 +14,24 @@ public class HomeMember{public Guid HomeId{get;set;}public Home Home{get;set;}=n
 public class HomeInvitation{public Guid Id{get;set;}=Guid.NewGuid();public Guid HomeId{get;set;}public string Email{get;set;}="";public string Token{get;set;}="";public DateTimeOffset ExpiresAt{get;set;}public DateTimeOffset? AcceptedAt{get;set;}}
 public abstract class HomeEntity{public Guid Id{get;set;}=Guid.NewGuid();public Guid HomeId{get;set;}public Guid CreatedById{get;set;}public DateTimeOffset CreatedAt{get;set;}=DateTimeOffset.UtcNow;}
 public class TaskBoard:HomeEntity{public string Name{get;set;}="";public string? Description{get;set;}public List<TaskItem> Tasks{get;set;}=[];}
-public class TaskItem:HomeEntity{public Guid? BoardId{get;set;}public TaskBoard? Board{get;set;}public string Title{get;set;}="";public string? Description{get;set;}public DateTimeOffset? DueAt{get;set;}public string Priority{get;set;}="Normal";public string Status{get;set;}="Pending";public Guid? AssignedUserId{get;set;}public DateTimeOffset? CompletedAt{get;set;}public List<TaskChecklistItem> Checklist{get;set;}=[];}
+[Index(nameof(HomeId), nameof(PreviousRoutineTaskId), IsUnique = true)]
+public class TaskItem : HomeEntity
+{
+    public Guid? BoardId { get; set; }
+    public TaskBoard? Board { get; set; }
+    public string Title { get; set; } = "";
+    public string? Description { get; set; }
+    public DateTimeOffset? DueAt { get; set; }
+    public string Priority { get; set; } = "Normal";
+    public string Status { get; set; } = "Pending";
+    public Guid? AssignedUserId { get; set; }
+    public DateTimeOffset? CompletedAt { get; set; }
+    public List<TaskChecklistItem> Checklist { get; set; } = [];
+    public int? RepeatEveryDays { get; set; }
+    public DateOnly? RoutineDate { get; set; }
+    public TimeOnly? RoutineTime { get; set; }
+    public Guid? PreviousRoutineTaskId { get; set; }
+}
 public class TaskChecklistItem{public Guid Id{get;set;}=Guid.NewGuid();public Guid TaskId{get;set;}public TaskItem Task{get;set;}=null!;public string Title{get;set;}="";public bool IsCompleted{get;set;}public int Position{get;set;}}
 public class CalendarEvent:HomeEntity{public string Title{get;set;}="";public DateTimeOffset StartsAt{get;set;}public DateTimeOffset? EndsAt{get;set;}public bool IsPrivate{get;set;}}
 public class MealPlanEntry:HomeEntity{public string Title{get;set;}="";public string MealType{get;set;}="Dinner";public DateOnly PlannedFor{get;set;}public Guid? RecipeId{get;set;}}
