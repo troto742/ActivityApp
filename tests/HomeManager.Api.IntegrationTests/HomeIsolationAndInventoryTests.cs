@@ -50,6 +50,63 @@ public sealed class HomeIsolationAndInventoryTests(ApiFixture fixture)
     }
 
     [Fact]
+    public async Task Inventory_ProtectsTrackedStockAndAllowsDecimalLotWithdrawal()
+    {
+        var account = await CreateUserAndHome("tracked-stock");
+        var outsider = await CreateUserAndHome("tracked-outsider");
+        var inventory = $"/api/homes/{account.HomeId}/products";
+        var created = await Send(account.Token, HttpMethod.Post, inventory, new
+        {
+            name = "Harina", quantity = 0.25m, unit = "kg", minimumQuantity = 0m
+        });
+        created.EnsureSuccessStatusCode();
+        var productId = (await created.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        var path = $"{inventory}/{productId}";
+        var edit = new { name = "Harina integral", location = "Despensa", minimumQuantity = 0.5m, category = "Alimentación" };
+        Assert.Equal(HttpStatusCode.Forbidden, (await Send(outsider.Token, HttpMethod.Put, path, edit)).StatusCode);
+        (await Send(account.Token, HttpMethod.Put, path, edit)).EnsureSuccessStatusCode();
+        var batch = await Send(account.Token, HttpMethod.Post, $"{path}/batches", new
+        {
+            quantity = 1m, expiresOn = "2027-01-15", idempotencyKey = "lot-entry"
+        });
+        batch.EnsureSuccessStatusCode();
+        var batchId = (await batch.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        var manual = await Send(account.Token, HttpMethod.Post, $"{path}/movements",
+            new { quantityDelta = -0.5m, reason = "ManualAdjustment", idempotencyKey = "manual" });
+        Assert.Equal(HttpStatusCode.BadRequest, manual.StatusCode);
+
+        var withdrawal = new { quantity = 0.5m, idempotencyKey = "lot-withdrawal" };
+        for (var attempt = 0; attempt < 2; attempt++)
+            (await Send(account.Token, HttpMethod.Post, $"{path}/batches/{batchId}/consume", withdrawal)).EnsureSuccessStatusCode();
+        var products = await Send(account.Token, HttpMethod.Get, inventory);
+        var stored = Assert.Single((await products.Content.ReadFromJsonAsync<JsonElement>()).EnumerateArray());
+        Assert.Equal("Harina integral", stored.GetProperty("name").GetString());
+        Assert.Equal("Despensa", stored.GetProperty("location").GetString());
+        Assert.Equal(0.5m, stored.GetProperty("minimumQuantity").GetDecimal());
+        Assert.Equal(0.75m, stored.GetProperty("quantity").GetDecimal());
+
+        var automatic = new { quantityDelta = -0.5m, reason = "ManualAdjustment", idempotencyKey = "automatic", useBatches = true };
+        (await Send(account.Token, HttpMethod.Post, $"{path}/movements", automatic)).EnsureSuccessStatusCode();
+        (await Send(account.Token, HttpMethod.Post, $"{path}/movements", automatic)).EnsureSuccessStatusCode();
+        var lots = await Send(account.Token, HttpMethod.Get, $"{path}/batches");
+        var remaining = Assert.Single((await lots.Content.ReadFromJsonAsync<JsonElement>()).EnumerateArray());
+        Assert.Equal(0.25m, remaining.GetProperty("quantity").GetDecimal());
+        var list = await Send(account.Token, HttpMethod.Post, $"/api/homes/{account.HomeId}/shopping-lists", new { name = "Compra de prueba" });
+        var listId = (await list.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        (await Send(account.Token, HttpMethod.Post, $"/api/homes/{account.HomeId}/shopping-lists/{listId}/items",
+            new { name = "Harina integral", quantity = 1, unit = "kg", productId })).EnsureSuccessStatusCode();
+        Assert.Equal(HttpStatusCode.Forbidden, (await Send(outsider.Token, HttpMethod.Delete, path)).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await Send(account.Token, HttpMethod.Delete, path)).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await Send(account.Token, HttpMethod.Delete, path)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await Send(account.Token, HttpMethod.Get, $"{path}/batches")).StatusCode);
+        var lists = await Send(account.Token, HttpMethod.Get, $"/api/homes/{account.HomeId}/shopping-lists");
+        var preserved = Assert.Single((await lists.Content.ReadFromJsonAsync<JsonElement>()).EnumerateArray());
+        var item = Assert.Single(preserved.GetProperty("items").EnumerateArray());
+        Assert.Equal("Harina integral", item.GetProperty("name").GetString());
+        Assert.Equal(JsonValueKind.Null, item.GetProperty("productId").ValueKind);
+    }
+
+    [Fact]
     public async Task ConcurrentWithdrawals_DoNotCreateNegativeStock()
     {
         var account = await CreateUserAndHome("concurrency");

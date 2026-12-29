@@ -108,6 +108,109 @@ public sealed class PrivateResourcesAndRealtimeTests(ApiFixture fixture)
     }
 
     [Fact]
+    public async Task RecipeIngredients_AddOnlyMissingStockToShoppingListWithoutDuplicates()
+    {
+        var owner = await Register("recipe-shopping");
+        var homeId = await CreateHome(owner.Token, "Receta y compra");
+        var productResponse = await SendJson(owner.Token, HttpMethod.Post, $"/api/homes/{homeId}/products", new
+        {
+            name = "Tomate", quantity = 2, unit = "unidad", minimumQuantity = 1, category = "Alimentación"
+        });
+        var productId = (await productResponse.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        var recipeResponse = await SendJson(owner.Token, HttpMethod.Post, $"/api/homes/{homeId}/recipes", new
+        {
+            name = "Ensalada", description = "Mezclar.", servings = 2, preparationMinutes = 10,
+            ingredients = new object[]
+            {
+                new { name = "Tomate", quantity = 5, unit = "unidad", productId = (Guid?)productId },
+                new { name = "Pepino", quantity = 1, unit = "unidad", productId = (Guid?)null },
+                new { name = "Tomate", quantity = 250, unit = "g", productId = (Guid?)null }
+            }
+        });
+        var recipeId = (await recipeResponse.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+
+        (await Send(owner.Token, HttpMethod.Post, $"/api/homes/{homeId}/recipes/{recipeId}/shopping-list")).EnsureSuccessStatusCode();
+        (await Send(owner.Token, HttpMethod.Post, $"/api/homes/{homeId}/recipes/{recipeId}/shopping-list")).EnsureSuccessStatusCode();
+
+        var listsResponse = await Send(owner.Token, HttpMethod.Get, $"/api/homes/{homeId}/shopping-lists");
+        var list = (await listsResponse.Content.ReadFromJsonAsync<JsonElement>()).EnumerateArray().Single();
+        Assert.Equal("Ingredientes del menú", list.GetProperty("name").GetString());
+        var items = list.GetProperty("items").EnumerateArray().ToArray();
+        Assert.Equal(3, items.Length);
+        Assert.Equal(3m, items.Single(x => x.GetProperty("name").GetString() == "Tomate" && x.GetProperty("unit").GetString() == "unidad").GetProperty("quantity").GetDecimal());
+        Assert.Equal(1m, items.Single(x => x.GetProperty("name").GetString() == "Pepino").GetProperty("quantity").GetDecimal());
+        var weighedItem = items.Single(x => x.GetProperty("unit").GetString() == "g");
+        Assert.Equal(250m, weighedItem.GetProperty("quantity").GetDecimal());
+        Assert.Equal(JsonValueKind.Null, weighedItem.GetProperty("productId").ValueKind);
+        var listId = list.GetProperty("id").GetGuid();
+        var itemId = weighedItem.GetProperty("id").GetGuid();
+        var purchasePath = $"/api/homes/{homeId}/shopping-lists/{listId}/items/{itemId}";
+        (await SendJson(owner.Token, HttpMethod.Patch, purchasePath, new { isPurchased = true })).EnsureSuccessStatusCode();
+        var beforeReceipt = await Send(owner.Token, HttpMethod.Get, $"/api/homes/{homeId}/products");
+        Assert.Equal(2m, (await beforeReceipt.Content.ReadFromJsonAsync<JsonElement>()).EnumerateArray().Single().GetProperty("quantity").GetDecimal());
+
+        var receipt = new { idempotencyKey = "receipt-test" };
+        (await SendJson(owner.Token, HttpMethod.Post, $"/api/homes/{homeId}/shopping-lists/{listId}/receive", receipt)).EnsureSuccessStatusCode();
+        (await SendJson(owner.Token, HttpMethod.Post, $"/api/homes/{homeId}/shopping-lists/{listId}/receive", receipt)).EnsureSuccessStatusCode();
+        (await SendJson(owner.Token, HttpMethod.Put, $"/api/homes/{homeId}/products/{productId}/category", new { category = "Huerto y jardín" })).EnsureSuccessStatusCode();
+        var afterReceipt = await Send(owner.Token, HttpMethod.Get, $"/api/homes/{homeId}/products");
+        var stock = (await afterReceipt.Content.ReadFromJsonAsync<JsonElement>()).EnumerateArray().ToArray();
+        Assert.Equal(2, stock.Length);
+        var original = stock.Single(x => x.GetProperty("id").GetGuid() == productId);
+        Assert.Equal(2m, original.GetProperty("quantity").GetDecimal());
+        Assert.Equal("Huerto y jardín", original.GetProperty("category").GetString());
+        Assert.Equal(250m, stock.Single(x => x.GetProperty("unit").GetString() == "g").GetProperty("quantity").GetDecimal());
+    }
+
+    [Fact]
+    public async Task MenuWeek_CombinesPlannedServingsAndSubtractsStockOnce()
+    {
+        var owner = await Register("weekly-shopping");
+        var outsider = await Register("weekly-outsider");
+        var homeId = await CreateHome(owner.Token, "Menú semanal");
+        var root = $"/api/homes/{homeId}";
+        var week = new DateOnly(2026, 12, 21);
+        var route = $"{root}/shopping-lists/from-menu-week?weekStart={week:yyyy-MM-dd}";
+        var product = await SendJson(owner.Token, HttpMethod.Post, $"{root}/products",
+            new { name = "Tomate", quantity = 2, unit = "unidad", minimumQuantity = 0 });
+        product.EnsureSuccessStatusCode();
+        var productId = (await product.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+
+        async Task<Guid> Recipe(string title, string name, int quantity, Guid? linkedProduct)
+        {
+            var response = await SendJson(owner.Token, HttpMethod.Post, $"{root}/recipes", new
+            {
+                name = title, servings = 2, preparationMinutes = 10,
+                ingredients = new[] { new { name, quantity, unit = "unidad", productId = linkedProduct } },
+            });
+            response.EnsureSuccessStatusCode();
+            return (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        }
+
+        var salad = await Recipe("Ensalada", "tomate", 3, null);
+        var soup = await Recipe("Sopa", "Tomate maduro", 4, productId);
+        foreach (var (date, recipeId) in new[] { (week, salad), (week.AddDays(1), salad), (week.AddDays(6), soup), (week.AddDays(7), soup) })
+        {
+            var meal = await SendJson(owner.Token, HttpMethod.Post, $"{root}/meals",
+                new { title = "Plato del día", mealType = "Cena", plannedFor = date, recipeId });
+            meal.EnsureSuccessStatusCode();
+        }
+
+        Assert.Equal(HttpStatusCode.Forbidden, (await Send(outsider.Token, HttpMethod.Post, route)).StatusCode);
+        (await Send(owner.Token, HttpMethod.Post, route)).EnsureSuccessStatusCode();
+        (await Send(owner.Token, HttpMethod.Post, route)).EnsureSuccessStatusCode();
+
+        var lists = await Send(owner.Token, HttpMethod.Get, $"{root}/shopping-lists");
+        var list = (await lists.Content.ReadFromJsonAsync<JsonElement>()).EnumerateArray().Single();
+        var item = list.GetProperty("items").EnumerateArray().Single();
+        Assert.Equal("Tomate", item.GetProperty("name").GetString());
+        Assert.Equal(8m, item.GetProperty("quantity").GetDecimal());
+        var stock = await Send(owner.Token, HttpMethod.Get, $"{root}/products");
+        var stored = (await stock.Content.ReadFromJsonAsync<JsonElement>()).EnumerateArray().Single();
+        Assert.Equal(2m, stored.GetProperty("quantity").GetDecimal());
+    }
+
+    [Fact]
     public async Task InventoryBatches_RejectMembersFromAnotherHome()
     {
         var owner = await Register("batch-owner");

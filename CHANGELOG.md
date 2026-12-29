@@ -6,16 +6,41 @@ Este documento recoge los cambios relevantes de Home Manager. Se mantiene siguie
 
 ### Añadido
 
+- Despliegue familiar de Expo web y la API bajo un mismo dominio, con proxy HTTPS y almacenamiento persistente.
+- Borrado confirmado de productos del inventario, con retirada de sus lotes y conservación de las recetas, compras y gastos.
+- Búsqueda en Inventario por nombre, ubicación o código y filtros por categoría y stock bajo.
+- Altas con cantidad inicial, unidad, stock mínimo y ubicación, y edición de la ficha del producto.
+- Ajustes de stock con cantidades decimales y selección de lote para las retiradas.
+- Filtros en Presupuesto, Alertas, Incidencias y Recordatorios, con búsqueda en movimientos e incidencias.
+- Edición de movimientos manuales de presupuesto, prioridades al registrar incidencias y opción de reabrirlas.
+- Creación de avisos para tareas y eventos desde Recordatorios, con fecha, hora e historial de envíos.
+- Preparación de la compra desde la vista Semana de Menú. Suma las recetas planificadas, agrupa los ingredientes en la misma unidad y descuenta las existencias antes de completar la lista.
+- Categorías persistentes y editables para el inventario, con secciones de Alimentación, Limpieza, Huerto y jardín, Mascotas, Papelería, Baño e higiene y Otros.
+- Acción en cada receta y comida planificada para calcular los ingredientes que faltan y añadirlos a la lista `Ingredientes del menú` sin duplicarlos.
+- Prueba de integración del cálculo de faltantes de recetas respecto al inventario.
 - Recetario del hogar con nombre, raciones, tiempo, ingredientes, cantidades, unidades y pasos de preparación, editable desde la sección Menú.
 - Selección de recetas al planificar una comida, con vista previa de ingredientes y datos de preparación.
 
 ### Cambiado
 
+- La configuración móvil y los perfiles EAS usan `https://casa.troto.es` como servidor de la API, sin valores locales de reserva en el cliente publicado.
+- Las pantallas secundarias usan controles pastel, mensajes de error visibles y accesos contextuales, con opciones de 7, 14 y 30 días para revisar caducidades.
+- Restaurado el diseño anterior de la aplicación, con la cabecera pastel y los accesos rápidos visibles.
+- Menú presenta en un único selector las vistas Día, Semana y Recetas, con tarjetas de comida más compactas y una jerarquía visual más clara.
+- Inventario muestra un resumen de stock, secciones por categoría y tarjetas adaptables en una o dos columnas.
+- Los productos creados al confirmar una compra se clasifican automáticamente; planificar una comida no aumenta el stock hasta confirmar su recepción.
 - Cada desayuno, almuerzo, merienda o cena admite ahora varios platos independientes, que se pueden añadir, editar y borrar por separado en las vistas diaria y semanal.
 - La interfaz de Menú separa claramente el planificador y el recetario mediante dos vistas accesibles.
 - Tareas abandona la distribución tipo Trello y muestra una vista directa con resumen, filtros por estado, orden por fecha, tarjetas adaptables y checklists desplegables.
 
 ### Corregido
+
+- La validación horaria de recordatorios y las claves de ajustes de inventario respetan la regla de pureza de React.
+- El proxy de `casa.troto.es` reenvía `/api`, `/hubs` y `/health` al backend para el APK de Android, y mantiene el acceso de la web publicada por `/backend`.
+- Retirada de inventario entre varios lotes en modo automático, empezando por el stock sin lote y las caducidades más cercanas.
+- Las retiradas de stock mantienen la coherencia entre el total del producto y las cantidades registradas en lotes.
+
+- La recepción de una compra mantiene separadas las cantidades del mismo producto cuando se registran en unidades distintas.
 
 - El encabezado mantiene ahora la acción de cerrar sesión dentro del área visible y pulsable incluso con nombres de hogar largos o ventanas estrechas.
 

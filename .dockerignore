@@ -7,9 +7,12 @@
 **/node_modules
 **/.expo
 **/dist-verification
+**/dist-e2e
+**/playwright-report
+**/test-results
 backups
+artifacts
 restored-private-data
 src/backend/HomeManager.Api/App_Data
-.env
-.env.*
-!.env.production.example
+**/.env
+**/.env.*

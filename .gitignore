@@ -7,5 +7,6 @@ apps/mobile/dist-e2e/
 apps/mobile/test-results/
 apps/mobile/.expo/
 backups/
+artifacts/
 restored-private-data/
 .env.production

@@ -49,6 +49,8 @@ Las copias de seguridad incluyen PostgreSQL y los archivos privados. Consulta [d
 
 El backend puede desplegarse como contenedor no privilegiado con PostgreSQL, migraciones controladas, almacenamiento persistente y healthcheck. Consulta [docs/BACKEND_DEPLOYMENT.md](docs/BACKEND_DEPLOYMENT.md); la plantilla de producción publica el servicio solo en loopback para situarlo detrás de un proxy HTTPS.
 
+Para publicar la web y la API juntas para la familia, consulta [Publicación web para la familia](docs/FAMILY_WEB_RELEASE.md).
+
 La configuración de builds Android/iOS, perfiles de prueba y envío a tiendas está documentada en [docs/MOBILE_RELEASE.md](docs/MOBILE_RELEASE.md).
 
 Los borradores de [política de privacidad](docs/PRIVACY_POLICY_DRAFT.md), [eliminación de cuenta](docs/ACCOUNT_DELETION.md) y [ficha de tiendas](docs/STORE_LISTING.md) recogen el cumplimiento previo a publicación y los datos externos aún pendientes.

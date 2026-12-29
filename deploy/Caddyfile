@@ -1,0 +1,19 @@
+{$PUBLIC_APP_ORIGIN} {
+	encode zstd gzip
+	header {
+		X-Content-Type-Options nosniff
+		Referrer-Policy strict-origin-when-cross-origin
+	}
+
+	@backend path /api /api/* /hubs /hubs/* /health /health/*
+	handle @backend {
+		reverse_proxy api:8080
+	}
+
+	handle {
+		root * /srv
+		@bundles path /_expo/static/*
+		header @bundles Cache-Control "public, max-age=31536000, immutable"
+		file_server
+	}
+}

@@ -32,6 +32,28 @@ public sealed class BudgetTests(ApiFixture fixture)
     }
 
     [Fact]
+    public async Task BudgetEdit_MovesManualEntryAndRecalculatesTotals()
+    {
+        var owner = await Register("budget-edit");
+        var outsider = await Register("budget-edit-outsider");
+        var homeId = await CreateHome(owner.Token, "Presupuesto editable");
+        var created = await CreateEntry(owner.Token, homeId, "Expense", "Vivienda", "Alquiler", 900m, "2026-12-05");
+        created.EnsureSuccessStatusCode();
+        var entryId = (await created.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        var path = $"/api/homes/{homeId}/budget/entries/{entryId}";
+        var edit = new { type = "Expense", category = "Vivienda", description = "Alquiler actualizado", amount = 950m, occurredOn = "2027-01-05" };
+        Assert.Equal(HttpStatusCode.Forbidden, (await SendJson(outsider.Token, HttpMethod.Put, path, edit)).StatusCode);
+        (await SendJson(owner.Token, HttpMethod.Put, path, edit)).EnsureSuccessStatusCode();
+
+        var december = await Send(owner.Token, HttpMethod.Get, $"/api/homes/{homeId}/budget?month=2026-12");
+        var january = await Send(owner.Token, HttpMethod.Get, $"/api/homes/{homeId}/budget?month=2027-01");
+        Assert.Empty((await december.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("entries").EnumerateArray());
+        var updated = await january.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(950m, updated.GetProperty("totalExpenses").GetDecimal());
+        Assert.Equal(entryId, Assert.Single(updated.GetProperty("entries").EnumerateArray()).GetProperty("id").GetGuid());
+    }
+
+    [Fact]
     public async Task PurchasedShoppingItem_CreatesAndRemovesLinkedExpense()
     {
         var owner = await Register("budget-shopping");
@@ -49,6 +71,10 @@ public sealed class BudgetTests(ApiFixture fixture)
         var linkedEntry = Assert.Single(budget.GetProperty("entries").EnumerateArray());
         Assert.Equal(24.75m, linkedEntry.GetProperty("amount").GetDecimal());
         Assert.Equal(itemId, linkedEntry.GetProperty("shoppingListItemId").GetGuid());
+        var linkedEntryId = linkedEntry.GetProperty("id").GetGuid();
+        var edit = await SendJson(owner.Token, HttpMethod.Put, $"/api/homes/{homeId}/budget/entries/{linkedEntryId}",
+            new { type = "Expense", category = "Alimentación", description = "Fruta", amount = 10m, occurredOn = "2026-12-05" });
+        Assert.Equal(HttpStatusCode.BadRequest, edit.StatusCode);
 
         var unpurchased = await SendJson(owner.Token, HttpMethod.Patch, $"/api/homes/{homeId}/shopping-lists/{listId}/items/{itemId}", new { isPurchased = false, actualPrice = (decimal?)null });
         unpurchased.EnsureSuccessStatusCode();

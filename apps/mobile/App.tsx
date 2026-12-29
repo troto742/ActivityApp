@@ -71,7 +71,9 @@ import {
 
 const API =
   process.env.EXPO_PUBLIC_API_URL ??
-  (Platform.OS === "web" ? "http://localhost:5080" : "http://10.0.2.2:5080");
+  (Platform.OS === "web" && process.env.EXPO_PUBLIC_SAME_ORIGIN === "true"
+    ? globalThis.location.origin
+    : "https://casa.troto.es");
 const client = new QueryClient();
 type Home = { id: string; name: string; role: string };
 type Kind = "tasks" | "events" | "meals" | "products" | "shopping-lists";
@@ -187,8 +189,10 @@ function useOfflineQueue(queryClient: QueryClient) {
         queryClient.invalidateQueries({ queryKey: ["tasks"] });
         queryClient.invalidateQueries({ queryKey: ["agenda-tasks"] });
       }
-      if (resource === "products")
+      if (resource === "products") {
         queryClient.invalidateQueries({ queryKey: ["alerts"] });
+        queryClient.invalidateQueries({ queryKey: ["inventory-batches"] });
+      }
       if (resource === "shopping-lists")
       {
         queryClient.invalidateQueries({ queryKey: ["budget"] });
@@ -323,8 +327,10 @@ function useHomeRealtime(homeId: string | undefined, queryClient: QueryClient) {
         queryClient.invalidateQueries({ queryKey: ["tasks", homeId] });
         queryClient.invalidateQueries({ queryKey: ["agenda-tasks", homeId] });
       }
-      if (resource === "products")
+      if (resource === "products") {
         queryClient.invalidateQueries({ queryKey: ["alerts", homeId] });
+        queryClient.invalidateQueries({ queryKey: ["inventory-batches", homeId] });
+      }
       if (resource === "shopping-lists")
       {
         queryClient.invalidateQueries({ queryKey: ["budget", homeId] });
@@ -1461,6 +1467,10 @@ function AgendaCalendar({
     </>
   );
 }
+function newOperationKey(prefix: string) {
+  return `${prefix}-${Date.now()}-${Math.random()}`;
+}
+
 function toDateKey(date: Date) {
   const year = date.getFullYear();
   const month = String(date.getMonth() + 1).padStart(2, "0");
@@ -1500,6 +1510,16 @@ type RecipeIngredientDraft = {
   unit: string;
 };
 
+const productCategories = [
+  "Alimentación",
+  "Limpieza",
+  "Huerto y jardín",
+  "Mascotas",
+  "Papelería",
+  "Baño e higiene",
+  "Otros",
+] as const;
+
 function MealPlanner({
   meals,
   recipes,
@@ -1512,7 +1532,6 @@ function MealPlanner({
   isLoading: boolean;
 }) {
   const qc = useQueryClient();
-  const { width } = useWindowDimensions();
   const [view, setView] = useState<"day" | "week">("day");
   const [section, setSection] = useState<"planner" | "recipes">("planner");
   const [anchorDate, setAnchorDate] = useState(toDateKey(new Date()));
@@ -1523,6 +1542,8 @@ function MealPlanner({
   }>();
   const [mealTitle, setMealTitle] = useState("");
   const [selectedRecipeId, setSelectedRecipeId] = useState<string>();
+  const [shoppingNotice, setShoppingNotice] = useState<{ recipeId: string; text: string }>();
+  const [weekShoppingNotice, setWeekShoppingNotice] = useState<{ weekStart: string; text: string }>();
   const [recipeEditor, setRecipeEditor] = useState<RecipeItem | "new">();
   const [recipeName, setRecipeName] = useState("");
   const [recipeDescription, setRecipeDescription] = useState("");
@@ -1634,6 +1655,42 @@ function MealPlanner({
     onSuccess: () => { closeRecipe(); refreshRecipes(); refreshMeals(); },
     onError: (error) => Alert.alert("No se pudo borrar la receta", messageFrom(error)),
   });
+  const addRecipeToShopping = useMutation({
+    mutationFn: (recipeId: string) =>
+      request(`/api/homes/${homeId}/recipes/${recipeId}/shopping-list`, {
+        method: "POST",
+      }),
+    onSuccess: (result: { added: number; updated: number; alreadyAvailable: number }, recipeId) => {
+      qc.invalidateQueries({ queryKey: ["shopping-lists", homeId] });
+      const changes = result.added + result.updated;
+      setShoppingNotice({ recipeId, text: changes
+        ? `${changes} ${changes === 1 ? "ingrediente actualizado" : "ingredientes actualizados"} en «Ingredientes del menú».`
+        : "Ya tienes los ingredientes en el inventario o en la lista de compra." });
+    },
+    onError: (error, recipeId) =>
+      setShoppingNotice({ recipeId, text: `No se pudo preparar la compra. ${messageFrom(error)}` }),
+  });
+  const shoppingStatus = (recipeId: string) => shoppingNotice?.recipeId === recipeId && (
+    <Text accessibilityLiveRegion="polite" style={styles.recipeMealPreviewText}>{shoppingNotice.text}</Text>
+  );
+  const addWeekToShopping = useMutation({
+    mutationFn: (weekStart: string) => request(
+      `/api/homes/${homeId}/shopping-lists/from-menu-week?weekStart=${encodeURIComponent(weekStart)}`,
+      { method: "POST" },
+    ),
+    onSuccess: (result: { added: number; updated: number; ingredients: number }, weekStart) => {
+      void qc.invalidateQueries({ queryKey: ["shopping-lists", homeId] });
+      const count = result.added + result.updated;
+      let text = "Ya tienes cubiertos los ingredientes de esta semana.";
+      if (result.ingredients === 0) text = "Esta semana no tiene recetas con ingredientes vinculadas a los platos.";
+      if (count > 0) text = count === 1
+        ? "Se añadió o actualizó 1 ingrediente en «Ingredientes del menú»."
+        : `Se añadieron o actualizaron ${count} ingredientes en «Ingredientes del menú».`;
+      setWeekShoppingNotice({ weekStart, text });
+    },
+    onError: (error, weekStart) =>
+      setWeekShoppingNotice({ weekStart, text: `No se pudo preparar la compra. ${messageFrom(error)}` }),
+  });
   const movePeriod = (direction: -1 | 1) =>
     setAnchorDate((current) =>
       shiftMealDate(current, direction * (view === "day" ? 1 : 7)),
@@ -1646,6 +1703,16 @@ function MealPlanner({
         : type === "Snack"
           ? styles.mealSlotSnack
           : styles.mealSlotDinner;
+  const slotIcon = (type: MealSlotType) =>
+    type === "Breakfast" ? "☀" : type === "Lunch" ? "◐" : type === "Snack" ? "◇" : "☾";
+  const slotIconStyle = (type: MealSlotType) =>
+    type === "Breakfast"
+      ? styles.mealSlotIconBreakfast
+      : type === "Lunch"
+        ? styles.mealSlotIconLunch
+        : type === "Snack"
+          ? styles.mealSlotIconSnack
+          : styles.mealSlotIconDinner;
   const renderSlot = (date: string, type: MealSlotType, label: string) => {
     const entries = mealsAt(date, type);
     return (
@@ -1654,13 +1721,18 @@ function MealPlanner({
         style={[
           styles.mealSlotCard,
           slotStyle(type),
-          view === "day" && width >= 720 && styles.mealSlotCardWide,
+          view === "week" && styles.mealSlotCardWeek,
         ]}
       >
         <View style={styles.mealSlotHeader}>
-          <Text style={styles.mealSlotLabel}>{label}</Text>
+          <View style={styles.mealSlotIdentity}>
+            <View style={[styles.mealSlotIcon, slotIconStyle(type)]}>
+              <Text style={styles.mealSlotIconText}>{slotIcon(type)}</Text>
+            </View>
+            <Text style={styles.mealSlotLabel}>{label}</Text>
+          </View>
           <Pressable accessibilityRole="button" accessibilityLabel={`Añadir plato a ${label}`} onPress={() => openSlot(date, type)}>
-            <Text style={styles.mealSlotAction}>＋ Añadir plato</Text>
+            <Text style={styles.mealSlotAction}>{view === "week" ? "＋" : "＋ Añadir"}</Text>
           </Pressable>
         </View>
         {entries.length ? entries.map((entry) => (
@@ -1671,7 +1743,7 @@ function MealPlanner({
             </View>
             <Text style={styles.mealDishChevron}>›</Text>
           </Pressable>
-        )) : <Text style={styles.mealSlotPlaceholder}>Todavía no hay platos</Text>}
+        )) : <Text style={styles.mealSlotPlaceholder}>Sin platos planificados</Text>}
       </View>
     );
   };
@@ -1684,60 +1756,45 @@ function MealPlanner({
           month: "long",
         })
       : `${new Date(`${dates[0]}T12:00:00`).toLocaleDateString("es-ES", { day: "numeric", month: "short" })} – ${new Date(`${dates[6]}T12:00:00`).toLocaleDateString("es-ES", { day: "numeric", month: "short" })}`;
+  const plannedDishCount = meals.filter((meal) => dates.includes(meal.plannedFor)).length;
+  const selectedMode = section === "recipes" ? "recipes" : view;
   return (
     <>
       <ScrollView contentContainerStyle={styles.mealPlannerScroll}>
-        <View style={styles.mealSectionSelector} accessibilityRole="tablist">
-          <Pressable accessibilityRole="tab" accessibilityState={{ selected: section === "planner" }} style={[styles.mealSectionButton, section === "planner" && styles.mealSectionButtonActive]} onPress={() => setSection("planner")}>
-            <Text style={[styles.mealSectionButtonText, section === "planner" && styles.mealSectionButtonTextActive]}>Planificador</Text>
-          </Pressable>
-          <Pressable accessibilityRole="tab" accessibilityState={{ selected: section === "recipes" }} style={[styles.mealSectionButton, section === "recipes" && styles.mealSectionButtonActive]} onPress={() => setSection("recipes")}>
-            <Text style={[styles.mealSectionButtonText, section === "recipes" && styles.mealSectionButtonTextActive]}>Recetario</Text>
-          </Pressable>
+        <View style={styles.mealOverviewHeader}>
+          <View style={{ flex: 1 }}>
+            <Text style={styles.eyebrow}>MENÚ DEL HOGAR</Text>
+            <Text style={styles.mealOverviewTitle}>{section === "recipes" ? "Libro de recetas" : view === "week" ? "Plan semanal" : anchorDate === toDateKey(new Date()) ? "Plan de hoy" : "Menú del día"}</Text>
+            <Text style={styles.mealOverviewSubtitle}>{section === "recipes" ? `${recipes.length} ${recipes.length === 1 ? "receta guardada" : "recetas guardadas"}` : `${plannedDishCount} ${plannedDishCount === 1 ? "plato planificado" : "platos planificados"}`}</Text>
+          </View>
+          <View style={styles.mealOverviewMark}><Text style={styles.mealOverviewMarkText}>{section === "recipes" ? "▤" : "◒"}</Text></View>
+        </View>
+        <View style={styles.mealModeSelector} accessibilityRole="tablist">
+          {([['day', 'Día'], ['week', 'Semana'], ['recipes', 'Recetas']] as const).map(([mode, label]) => (
+            <Pressable key={mode} accessibilityRole="tab" accessibilityState={{ selected: selectedMode === mode }} style={[styles.mealModeButton, selectedMode === mode && styles.mealModeButtonActive]} onPress={() => { if (mode === "recipes") setSection("recipes"); else { setSection("planner"); setView(mode); } }}>
+              <Text style={[styles.mealModeButtonText, selectedMode === mode && styles.mealModeButtonTextActive]}>{label}</Text>
+            </Pressable>
+          ))}
         </View>
         {section === "recipes" ? (
           <View style={styles.recipeBook}>
             <View style={styles.recipeBookHeader}>
-              <View style={{ flex: 1 }}><Text style={styles.recipeBookTitle}>Tu libro de recetas</Text><Text style={styles.recipeBookSubtitle}>Guarda ingredientes y preparación, y úsala después en cualquier comida.</Text></View>
+              <Text style={styles.recipeBookHint}>Guarda tus platos favoritos con ingredientes y preparación.</Text>
               <AccessibleButton label="Nueva receta" style={styles.button} textStyle={styles.buttonText} onPress={() => openRecipe()} />
             </View>
             {recipes.length ? <View style={styles.recipeGrid}>{recipes.map((recipe) => (
-              <Pressable key={recipe.id} accessibilityRole="button" accessibilityLabel={`Abrir receta ${recipe.name}`} style={styles.recipeCard} onPress={() => openRecipe(recipe)}>
+              <View key={recipe.id} style={styles.recipeCard}>
+                <Pressable accessibilityRole="button" accessibilityLabel={`Abrir receta ${recipe.name}`} onPress={() => openRecipe(recipe)}>
                 <View style={styles.recipeCardTop}><Text style={styles.recipeCardTitle}>{recipe.name}</Text><Text style={styles.recipeCardArrow}>›</Text></View>
                 <Text style={styles.recipeCardMeta}>♙ {recipe.servings} raciones · ◷ {recipe.preparationMinutes} min</Text>
                 <Text style={styles.recipeIngredientPreview} numberOfLines={3}>{recipe.ingredients.length ? recipe.ingredients.map((ingredient) => `${ingredient.quantity} ${ingredient.unit} ${ingredient.name}`).join(" · ") : "Sin ingredientes todavía"}</Text>
-              </Pressable>
+                </Pressable>
+                {!!recipe.ingredients.length && <Pressable accessibilityRole="button" accessibilityLabel={`Añadir ingredientes de ${recipe.name} a Compras`} style={styles.recipeShoppingButton} disabled={addRecipeToShopping.isPending} onPress={() => addRecipeToShopping.mutate(recipe.id)}><Text style={styles.recipeShoppingButtonText}>＋ Añadir ingredientes a Compras</Text></Pressable>}
+                {shoppingStatus(recipe.id)}
+              </View>
             ))}</View> : <View style={styles.recipeEmpty}><Text style={styles.emptyTitle}>Empieza tu recetario</Text><Text style={styles.subtitle}>Crea una receta con sus ingredientes y pasos de preparación.</Text></View>}
           </View>
         ) : <>
-        <View style={styles.agendaViewSelector}>
-          {(
-            [
-              ["day", "Día"],
-              ["week", "Semana"],
-            ] as const
-          ).map(([value, label]) => (
-            <Pressable
-              key={value}
-              accessibilityRole="tab"
-              accessibilityState={{ selected: view === value }}
-              style={[
-                styles.agendaViewButton,
-                view === value && styles.agendaViewButtonActive,
-              ]}
-              onPress={() => setView(value)}
-            >
-              <Text
-                style={[
-                  styles.agendaViewButtonText,
-                  view === value && styles.agendaViewButtonTextActive,
-                ]}
-              >
-                {label}
-              </Text>
-            </Pressable>
-          ))}
-        </View>
         <View style={styles.mealPeriodHeader}>
           <Pressable
             accessibilityRole="button"
@@ -1766,6 +1823,23 @@ function MealPlanner({
             <Text style={styles.monthButtonText}>›</Text>
           </Pressable>
         </View>
+        {view === "week" && (
+          <View style={styles.weekShoppingToolbar}>
+            <AccessibleButton
+              label="Añadir semana a Compras"
+              busy={addWeekToShopping.isPending}
+              style={styles.button}
+              textStyle={styles.buttonText}
+              onPress={() => {
+                setWeekShoppingNotice(undefined);
+                addWeekToShopping.mutate(dates[0]);
+              }}
+            />
+            {weekShoppingNotice?.weekStart === dates[0] && (
+              <Text accessibilityLiveRegion="polite" style={styles.weekShoppingNotice}>{weekShoppingNotice.text}</Text>
+            )}
+          </View>
+        )}
         {view === "day" ? (
           <View style={styles.mealDailyGrid}>
             {mealSlots.map((slot) =>
@@ -1853,7 +1927,7 @@ function MealPlanner({
               <Pressable accessibilityRole="button" style={[styles.recipePickerChip, !selectedRecipeId && styles.recipePickerChipActive]} onPress={() => chooseRecipe()}><Text style={styles.recipePickerText}>Sin receta</Text></Pressable>
               {recipes.map((recipe) => <Pressable key={recipe.id} accessibilityRole="button" accessibilityLabel={`Usar receta ${recipe.name}`} style={[styles.recipePickerChip, selectedRecipeId === recipe.id && styles.recipePickerChipActive]} onPress={() => chooseRecipe(recipe)}><Text style={styles.recipePickerText}>{recipe.name}</Text></Pressable>)}
             </ScrollView>
-            {selectedRecipeId ? (() => { const recipe = recipes.find((item) => item.id === selectedRecipeId); return recipe ? <View style={styles.recipeMealPreview}><Text style={styles.recipeMealPreviewTitle}>{recipe.servings} raciones · {recipe.preparationMinutes} min</Text><Text style={styles.recipeMealPreviewText}>{recipe.ingredients.map((ingredient) => `${ingredient.quantity} ${ingredient.unit} ${ingredient.name}`).join(" · ") || "Sin ingredientes"}</Text></View> : null; })() : null}
+            {selectedRecipeId ? (() => { const recipe = recipes.find((item) => item.id === selectedRecipeId); return recipe ? <View style={styles.recipeMealPreview}><Text style={styles.recipeMealPreviewTitle}>{recipe.servings} raciones · {recipe.preparationMinutes} min</Text><Text style={styles.recipeMealPreviewText}>{recipe.ingredients.map((ingredient) => `${ingredient.quantity} ${ingredient.unit} ${ingredient.name}`).join(" · ") || "Sin ingredientes"}</Text>{!!recipe.ingredients.length && <Pressable accessibilityRole="button" style={styles.recipeShoppingButton} disabled={addRecipeToShopping.isPending} onPress={() => addRecipeToShopping.mutate(recipe.id)}><Text style={styles.recipeShoppingButtonText}>＋ Pasar ingredientes a Compras</Text></Pressable>}</View> : null; })() : null}
             <View style={styles.modalActions}>
               {editor?.entry ? (
                 <AccessibleButton
@@ -1882,6 +1956,7 @@ function MealPlanner({
                 onPress={() => saveMeal.mutate()}
               />
             </View>
+            {!!selectedRecipeId && shoppingStatus(selectedRecipeId)}
           </View>
         </View>
       </Modal>
@@ -2241,6 +2316,7 @@ const priorityLabels: Record<string, string> = {
 type ProductItem = {
   id: string;
   name: string;
+  category: string;
   quantity: number;
   unit: string;
   minimumQuantity: number;
@@ -2270,6 +2346,7 @@ function BarcodeScannerModal({
   const [quantity, setQuantity] = useState("1");
   const [minimum, setMinimum] = useState("1");
   const [location, setLocation] = useState("");
+  const [category, setCategory] = useState<string>(productCategories[0]);
   const [linkProductId, setLinkProductId] = useState<string>();
   const refresh = () => {
     qc.invalidateQueries({ queryKey: ["products", homeId] });
@@ -2286,6 +2363,7 @@ function BarcodeScannerModal({
     setQuantity("1");
     setMinimum("1");
     setLocation("");
+    setCategory(productCategories[0]);
     setLinkProductId(undefined);
   };
   const close = () => {
@@ -2322,11 +2400,12 @@ function BarcodeScannerModal({
         method: "POST",
         body: JSON.stringify({
           name,
-          quantity: Number(quantity),
+          quantity: inventoryNumber(quantity),
           unit,
-          minimumQuantity: Number(minimum),
+          minimumQuantity: inventoryNumber(minimum),
           location: location.trim() || null,
           barcode: code,
+          category,
         }),
       }),
     onSuccess: (product: ProductItem) => {
@@ -2373,7 +2452,7 @@ function BarcodeScannerModal({
       Alert.alert("No se pudo actualizar el stock", error.message),
   });
   const canCreate =
-    name.trim() && unit.trim() && Number(quantity) >= 0 && Number(minimum) >= 0;
+    name.trim() && unit.trim() && Number.isFinite(inventoryNumber(quantity)) && Number.isFinite(inventoryNumber(minimum));
   return (
     <Modal visible={visible} animationType="slide" onRequestClose={close}>
       <SafeAreaView style={styles.scannerPage}>
@@ -2507,6 +2586,10 @@ function BarcodeScannerModal({
               value={location}
               onChangeText={setLocation}
             />
+            <Text style={styles.fieldLabel}>Categoría</Text>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.inventoryCategoryChips}>
+              {productCategories.map((item) => <Pressable key={item} style={[styles.inventoryCategoryChip, category === item && styles.inventoryCategoryChipActive]} onPress={() => setCategory(item)}><Text style={[styles.inventoryCategoryChipText, category === item && styles.inventoryCategoryChipTextActive]}>{item}</Text></Pressable>)}
+            </ScrollView>
             <Pressable
               style={[
                 styles.button,
@@ -2559,16 +2642,40 @@ function BarcodeScannerModal({
     </Modal>
   );
 }
+const inventoryNumber = (value: string) => {
+  const clean = value.trim().replace(",", ".");
+  return /^(?:\d+(?:\.\d+)?|\.\d+)$/.test(clean) ? Number(clean) : NaN;
+};
+type StockBatch = { id: string; quantity: number; expiresOn: string; lotCode?: string; location?: string };
+const initialProductDetails = { quantity: "0", unit: "unidad", minimum: "0", location: "" };
+
 function InventoryBoard({
   products,
   homeId,
   isLoading,
+  loadFailed,
+  onReload,
 }: {
   products: ProductItem[];
   homeId: string;
   isLoading: boolean;
+  loadFailed: boolean;
+  onReload: () => void;
 }) {
   const qc = useQueryClient();
+  const { width } = useWindowDimensions();
+  const [categoryProduct, setCategoryProduct] = useState<ProductItem>();
+  const [categoryDraft, setCategoryDraft] = useState("Otros");
+  const [detailName, setDetailName] = useState("");
+  const [detailLocation, setDetailLocation] = useState("");
+  const [detailMinimum, setDetailMinimum] = useState("");
+  const [search, setSearch] = useState("");
+  const [categoryFilter, setCategoryFilter] = useState("");
+  const [onlyLow, setOnlyLow] = useState(false);
+  const [notice, setNotice] = useState("");
+  const [adjustment, setAdjustment] = useState<{ product: ProductItem; direction: 1 | -1; key: string }>();
+  const [adjustQuantity, setAdjustQuantity] = useState("1");
+  const [selectedBatchId, setSelectedBatchId] = useState("");
   const [scannerOpen, setScannerOpen] = useState(false);
   const [batchProduct, setBatchProduct] = useState<ProductItem>();
   const [batchQuantity, setBatchQuantity] = useState("1");
@@ -2578,25 +2685,71 @@ function InventoryBoard({
   const refresh = () => {
     qc.invalidateQueries({ queryKey: ["products", homeId] });
     qc.invalidateQueries({ queryKey: ["alerts", homeId] });
+    qc.invalidateQueries({ queryKey: ["inventory-batches", homeId] });
   };
-  const movement = useMutation({
-    mutationFn: ({ productId, delta }: { productId: string; delta: number }) =>
-      queueableRequest(
-        homeId,
-        `/api/homes/${homeId}/products/${productId}/movements`,
-        {
-          method: "POST",
-          body: JSON.stringify({
-            quantityDelta: delta,
-            reason: "ManualAdjustment",
-            idempotencyKey: `mobile-${Date.now()}-${Math.random()}`,
-          }),
-        },
-      ),
-    onSuccess: refresh,
-    onError: (error) =>
-      Alert.alert("No se pudo actualizar el stock", error.message),
+  const productId = adjustment?.product.id;
+  const batchList = useQuery<StockBatch[]>({
+    queryKey: ["inventory-batches", homeId, productId],
+    queryFn: () => request(`/api/homes/${homeId}/products/${productId}/batches`),
+    enabled: adjustment?.direction === -1,
   });
+  const selectedBatch = batchList.data?.find((batch) => batch.id === selectedBatchId);
+  const totalStock = products.find((product) => product.id === productId)?.quantity ?? 0;
+  const available = selectedBatch ? Math.min(selectedBatch.quantity, totalStock) : totalStock;
+  const adjustmentAmount = inventoryNumber(adjustQuantity);
+  const canAdjust = Number.isFinite(adjustmentAmount) && adjustmentAmount > 0 &&
+    (adjustment?.direction === 1 || ((!selectedBatchId || !!selectedBatch) &&
+      available > 0 && adjustmentAmount <= available + Number.EPSILON * Math.max(1, totalStock)));
+  const movement = useMutation({
+    mutationFn: ({ product, direction, key }: NonNullable<typeof adjustment>) => {
+      const base = `/api/homes/${homeId}/products/${product.id}`;
+      const batch = direction === -1 ? selectedBatch : undefined;
+      return queueableRequest(homeId, batch ? `${base}/batches/${batch.id}/consume` : `${base}/movements`, {
+        method: "POST",
+        body: JSON.stringify(batch
+          ? { quantity: adjustmentAmount, idempotencyKey: key }
+          : { quantityDelta: direction * adjustmentAmount, reason: "ManualAdjustment", idempotencyKey: key, useBatches: direction === -1 }),
+      });
+    },
+    onSuccess: (result) => {
+      setAdjustment(undefined);
+      setNotice(result?.queued ? "El ajuste se enviará al recuperar la conexión." : "Stock actualizado.");
+      refresh();
+    },
+  });
+  const openAdjustment = (product: ProductItem, direction: 1 | -1) => {
+    movement.reset();
+    setSelectedBatchId("");
+    setAdjustQuantity(direction === -1 && product.quantity < 1 ? String(product.quantity) : "1");
+    setAdjustment({ product, direction, key: newOperationKey("stock") });
+  };
+  const saveCategory = useMutation({
+    mutationFn: (id: string) =>
+      request(`/api/homes/${homeId}/products/${id}`, {
+        method: "PUT",
+        body: JSON.stringify({ category: categoryDraft, name: detailName.trim(), location: detailLocation.trim() || null, minimumQuantity: inventoryNumber(detailMinimum) }),
+      }),
+    onSuccess: () => { setCategoryProduct(undefined); refresh(); },
+  });
+  const removeProduct = useMutation({
+    mutationFn: (id: string) => request(`/api/homes/${homeId}/products/${id}`, { method: "DELETE" }),
+    onSuccess: (_, id) => {
+      qc.setQueryData<ProductItem[]>(["products", homeId], (current) => current?.filter((product) => product.id !== id));
+      setNotice("Producto borrado del inventario.");
+      void qc.invalidateQueries({ queryKey: ["recipes", homeId] });
+      void qc.invalidateQueries({ queryKey: ["shopping-lists", homeId] });
+      refresh();
+    },
+  });
+  const confirmRemove = (product: ProductItem) => confirmDestructiveAction(
+    "Borrar producto del inventario",
+    `Se borrará «${product.name}» con su stock y sus lotes. Se conservarán las recetas y las compras.`,
+    "Borrar producto",
+    () => {
+      setNotice("");
+      removeProduct.mutate(product.id);
+    },
+  );
   const createBatch = useMutation({
     mutationFn: () =>
       queueableRequest(
@@ -2605,7 +2758,7 @@ function InventoryBoard({
         {
           method: "POST",
           body: JSON.stringify({
-            quantity: Number(batchQuantity),
+            quantity: inventoryNumber(batchQuantity),
             expiresOn,
             lotCode: lotCode.trim() || null,
             location: batchLocation.trim() || null,
@@ -2620,29 +2773,64 @@ function InventoryBoard({
       setBatchLocation("");
       refresh();
     },
-    onError: (error) =>
-      Alert.alert("No se pudo guardar el lote", error.message),
   });
   if (isLoading) return <ActivityIndicator />;
+  if (loadFailed) return <PanelError message="No se pudo cargar el inventario." onRetry={onReload} />;
   const validBatch =
     !!batchProduct &&
-    Number(batchQuantity) > 0 &&
-    /^\d{4}-\d{2}-\d{2}$/.test(expiresOn);
+    Number.isFinite(inventoryNumber(batchQuantity)) && inventoryNumber(batchQuantity) > 0 &&
+    /^\d{4}-\d{2}-\d{2}$/.test(expiresOn) && toDateKey(new Date(`${expiresOn}T12:00:00`)) === expiresOn;
+  const normalizeSearch = (value: string) => value.normalize("NFD").replace(/\p{Diacritic}/gu, "").toLocaleLowerCase("es-ES");
+  const searchText = normalizeSearch(search.trim());
+  const visibleProducts = products.filter((p) => (!onlyLow || p.quantity <= p.minimumQuantity) &&
+    [p.name, p.location, p.barcode].some((value) => normalizeSearch(value ?? "").includes(searchText)));
+  const groupedProducts = productCategories
+    .map((category) => ({
+      category,
+      products: visibleProducts.filter((product) => (productCategories.find((value) => value === product.category) ?? "Otros") === category),
+    }))
+    .filter((group) => group.products.length && (!categoryFilter || group.category === categoryFilter));
+  const lowStockCount = products.filter(
+    (product) => product.quantity <= product.minimumQuantity,
+  ).length;
+  const wideCards = width >= 760;
   return (
     <>
-      <Pressable style={styles.scanButton} onPress={() => setScannerOpen(true)}>
-        <Text style={styles.scanButtonText}>▣ Escanear código de barras</Text>
-      </Pressable>
+      {removeProduct.error && <PanelError message={`No se pudo borrar el producto. ${messageFrom(removeProduct.error)}`} />}
+      {!!notice && <Text accessibilityLiveRegion="polite" style={styles.panelMeta}>{notice}</Text>}
       {products.length ? (
-        <ScrollView contentContainerStyle={{ gap: 12, paddingBottom: 40 }}>
-          {products.map((product) => {
+        <ScrollView contentContainerStyle={styles.inventoryContent}>
+          <View style={styles.inventoryOverview}>
+            <View style={{ flex: 1 }}><Text style={styles.eyebrow}>INVENTARIO DEL HOGAR</Text><Text style={styles.inventoryOverviewTitle}>{products.length} productos organizados</Text><Text style={styles.inventoryOverviewText}>{lowStockCount ? `${lowStockCount} necesitan reposición` : "Todo tiene suficiente stock"}</Text></View>
+            <AccessibleButton label="Escanear" style={styles.scanButton} textStyle={styles.scanButtonText} onPress={() => setScannerOpen(true)} />
+          </View>
+          <View style={styles.panelToolbar}>
+            <TextInput accessibilityLabel="Buscar en el inventario" placeholder="Buscar por producto, ubicación o código" style={styles.input} value={search} onChangeText={setSearch} />
+            <View style={styles.inventoryCategoryOptions}>
+              {["", ...productCategories].map((category) => (
+                <Pressable key={category} accessibilityRole="button" accessibilityState={{ selected: categoryFilter === category }}
+                  style={[styles.inventoryCategoryChip, categoryFilter === category && styles.inventoryCategoryChipActive]} onPress={() => setCategoryFilter(category)}>
+                  <Text style={styles.inventoryCategoryChipText}>{category || "Todas"}</Text>
+                </Pressable>
+              ))}
+              <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: onlyLow }}
+                style={[styles.inventoryCategoryChip, onlyLow && styles.inventoryCategoryChipActive]} onPress={() => setOnlyLow((value) => !value)}>
+                <Text style={styles.inventoryCategoryChipText}>Solo stock bajo</Text>
+              </Pressable>
+            </View>
+          </View>
+          {groupedProducts.length === 0 && <Text style={styles.panelMeta}>No hay productos con esos filtros.</Text>}
+          {groupedProducts.map((group) => <View key={group.category} style={styles.inventorySection}>
+            <View style={styles.inventorySectionHeader}><Text style={styles.inventorySectionTitle}>{group.category}</Text><Text style={styles.inventorySectionCount}>{group.products.length}</Text></View>
+            <View style={styles.inventoryGrid}>
+          {group.products.map((product) => {
             const low = product.quantity <= product.minimumQuantity;
             return (
-              <View key={product.id} style={styles.card}>
+              <View key={product.id} style={[styles.inventoryCard, wideCards && styles.inventoryCardWide]}>
                 <View style={styles.inventoryHeader}>
                   <View style={{ flex: 1 }}>
                     <Text style={styles.cardTitle}>{product.name}</Text>
-                    <Text style={styles.muted}>
+                    <Text style={styles.panelMeta}>
                       {product.location ?? "Sin ubicación"}
                       {low ? " · Stock bajo" : ""}
                       {product.barcode ? ` · ${product.barcode}` : ""}
@@ -2657,25 +2845,43 @@ function InventoryBoard({
                 </View>
                 <View style={styles.stockActions}>
                   <Pressable
-                    style={styles.stockAction}
-                    onPress={() =>
-                      movement.mutate({ productId: product.id, delta: -1 })
-                    }
+                    accessibilityRole="button"
+                    accessibilityLabel={`Retirar stock de ${product.name}`}
+                    accessibilityState={{ disabled: product.quantity <= 0 }}
+                    disabled={product.quantity <= 0}
+                    style={[styles.stockAction, product.quantity <= 0 && styles.disabledButton]}
+                    onPress={() => openAdjustment(product, -1)}
                   >
                     <Text style={styles.stockActionText}>− Retirar</Text>
                   </Pressable>
                   <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={`Añadir stock a ${product.name}`}
                     style={styles.stockAction}
-                    onPress={() =>
-                      movement.mutate({ productId: product.id, delta: 1 })
-                    }
+                    onPress={() => openAdjustment(product, 1)}
                   >
                     <Text style={styles.stockActionText}>＋ Añadir</Text>
                   </Pressable>
                 </View>
+                <AccessibleButton
+                  label="Editar producto"
+                  style={styles.recipeShoppingButton}
+                  textStyle={styles.recipeShoppingButtonText}
+                  onPress={() => {
+                    saveCategory.reset();
+                    setCategoryProduct(product);
+                    setCategoryDraft(product.category || "Otros");
+                    setDetailName(product.name);
+                    setDetailLocation(product.location ?? "");
+                    setDetailMinimum(String(product.minimumQuantity));
+                  }}
+                />
                 <Pressable
                   style={styles.batchButton}
                   onPress={() => {
+                    createBatch.reset();
+                    setBatchQuantity("1");
+                    setLotCode("");
                     setBatchProduct(product);
                     setBatchLocation(product.location ?? "");
                     setExpiresOn(
@@ -2687,9 +2893,21 @@ function InventoryBoard({
                     ＋ Lote con caducidad
                   </Text>
                 </Pressable>
+                <AccessibleButton
+                  label={`Borrar ${product.name}`}
+                  style={[styles.expiryAction, styles.inventoryDeleteAction]}
+                  textStyle={styles.expiryActionText}
+                  busy={removeProduct.isPending && removeProduct.variables === product.id}
+                  disabled={removeProduct.isPending}
+                  onPress={() => confirmRemove(product)}
+                >
+                  <Text style={styles.expiryActionText}>Borrar producto</Text>
+                </AccessibleButton>
               </View>
             );
           })}
+            </View>
+          </View>)}
         </ScrollView>
       ) : (
         <View style={styles.empty}>
@@ -2697,6 +2915,7 @@ function InventoryBoard({
           <Text style={styles.muted}>
             Escanea un producto o añádelo desde el botón superior.
           </Text>
+          <Pressable style={styles.scanButton} onPress={() => setScannerOpen(true)}><Text style={styles.scanButtonText}>▣ Escanear código de barras</Text></Pressable>
         </View>
       )}
       <BarcodeScannerModal
@@ -2705,6 +2924,78 @@ function InventoryBoard({
         homeId={homeId}
         onClose={() => setScannerOpen(false)}
       />
+      <Modal visible={!!adjustment} transparent animationType="fade" onRequestClose={() => setAdjustment(undefined)}>
+        <View style={styles.modalBackdrop}>
+          <View style={[styles.modalCard, styles.budgetModalCard]}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>{adjustment?.direction === -1 ? "Retirar stock" : "Añadir stock"}</Text>
+              <Pressable accessibilityRole="button" accessibilityLabel="Cerrar ajuste" style={styles.closeButton} onPress={() => setAdjustment(undefined)}>
+                <Text style={styles.closeButtonText}>×</Text>
+              </Pressable>
+            </View>
+            <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.panelEditor}>
+              <Text style={styles.cardTitle}>{adjustment?.product.name}</Text>
+              {adjustment?.direction === -1 && (
+                  <>
+                    {batchList.isLoading && <Text style={styles.panelMeta}>Cargando lotes para elegir uno en concreto…</Text>}
+                    {batchList.isError && <Text style={styles.panelMeta}>Puedes retirar stock en modo automático aunque no se pueda cargar el listado de lotes.</Text>}
+                    {!!batchList.data?.length && <View style={styles.inventoryCategoryOptions}>
+                      {[["", "Automático"], ...batchList.data.map((batch) =>
+                        [batch.id, `${batch.lotCode || "Lote"} · ${readableDate(batch.expiresOn)} · ${batch.quantity} ${adjustment.product.unit}`]
+                      )].map(([id, label]) => (
+                        <Pressable key={id} accessibilityRole="radio" accessibilityState={{ selected: selectedBatchId === id }}
+                          style={[styles.inventoryCategoryChip, selectedBatchId === id && styles.inventoryCategoryChipActive]} onPress={() => setSelectedBatchId(id)}>
+                          <Text style={styles.inventoryCategoryChipText}>{label}</Text>
+                        </Pressable>
+                      ))}
+                    </View>}
+                    {!selectedBatchId && !!batchList.data?.length &&
+                      <Text style={styles.panelMeta}>Se usa primero el stock sin lote. Si falta, se descuenta de los lotes que caducan antes.</Text>}
+                    <Text style={styles.panelMeta}>Disponible para retirar: {available.toLocaleString("es-ES", { maximumFractionDigits: 12 })} {adjustment.product.unit}</Text>
+                  </>
+              )}
+              <Text style={styles.fieldLabel}>Cantidad ({adjustment?.product.unit})</Text>
+              <TextInput accessibilityLabel="Cantidad del ajuste" style={styles.input} keyboardType="decimal-pad" value={adjustQuantity} onChangeText={setAdjustQuantity} />
+              {movement.error && <PanelError message={messageFrom(movement.error)} />}
+            </ScrollView>
+            <AccessibleButton label="Guardar ajuste" style={styles.button} textStyle={styles.buttonText} disabled={!canAdjust}
+              busy={movement.isPending} onPress={() => adjustment && movement.mutate(adjustment)} />
+          </View>
+        </View>
+      </Modal>
+      <Modal visible={!!categoryProduct} transparent animationType="fade" onRequestClose={() => setCategoryProduct(undefined)}>
+        <View style={styles.modalBackdrop}>
+          <View style={[styles.modalCard, styles.budgetModalCard]}>
+            <Text style={styles.modalTitle}>Editar producto</Text>
+            <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.panelEditor}>
+            <Text style={styles.fieldLabel}>Nombre</Text>
+            <TextInput accessibilityLabel="Nombre del producto" style={styles.input} maxLength={120} value={detailName} onChangeText={setDetailName} />
+            <Text style={styles.fieldLabel}>Ubicación</Text>
+            <TextInput accessibilityLabel="Ubicación del producto" style={styles.input} maxLength={120} value={detailLocation} onChangeText={setDetailLocation} />
+            <Text style={styles.fieldLabel}>Stock mínimo ({categoryProduct?.unit})</Text>
+            <TextInput accessibilityLabel="Stock mínimo" style={styles.input} keyboardType="decimal-pad" value={detailMinimum} onChangeText={setDetailMinimum} />
+            <Text style={styles.fieldLabel}>Categoría</Text>
+            <View style={styles.inventoryCategoryOptions}>
+              {productCategories.map((item) => (
+                <Pressable key={item} accessibilityRole="button" accessibilityState={{ selected: categoryDraft === item }}
+                  style={[styles.inventoryCategoryChip, categoryDraft === item && styles.inventoryCategoryChipActive]}
+                  onPress={() => setCategoryDraft(item)}>
+                  <Text style={styles.inventoryCategoryChipText}>{item}</Text>
+                </Pressable>
+              ))}
+            </View>
+            {saveCategory.error && <Text accessibilityRole="alert">{messageFrom(saveCategory.error)}</Text>}
+            </ScrollView>
+            <View style={styles.modalActions}>
+              <AccessibleButton label="Cancelar" style={styles.secondaryButton} textStyle={styles.secondaryButtonText}
+                onPress={() => setCategoryProduct(undefined)} />
+              <AccessibleButton label="Guardar producto" style={styles.button} textStyle={styles.buttonText}
+                disabled={!detailName.trim() || !Number.isFinite(inventoryNumber(detailMinimum))}
+                busy={saveCategory.isPending} onPress={() => categoryProduct && saveCategory.mutate(categoryProduct.id)} />
+            </View>
+          </View>
+        </View>
+      </Modal>
       <Modal
         visible={!!batchProduct}
         transparent
@@ -2757,6 +3048,7 @@ function InventoryBoard({
               value={batchLocation}
               onChangeText={setBatchLocation}
             />
+            {createBatch.error && <PanelError message={messageFrom(createBatch.error)} />}
             <View style={styles.modalActions}>
               <Pressable
                 style={styles.secondaryButton}
@@ -2785,6 +3077,39 @@ function InventoryBoard({
   );
 }
 
+function PanelFilters<T extends string>({
+  options, value, onChange, label,
+}: {
+  options: readonly (readonly [T, string])[];
+  value: T;
+  onChange: (value: T) => void;
+  label: string;
+}) {
+  return (
+    <View style={styles.panelFilters} accessibilityRole="tablist" accessibilityLabel={label}>
+      {options.map(([key, text]) => (
+        <Pressable key={key} accessibilityRole="tab" accessibilityState={{ selected: key === value }}
+          style={[styles.panelFilter, key === value && styles.panelFilterActive]} onPress={() => onChange(key)}>
+          <Text style={styles.panelFilterText}>{text}</Text>
+        </Pressable>
+      ))}
+    </View>
+  );
+}
+
+function PanelError({ message, onRetry }: { message: string; onRetry?: () => void }) {
+  return (
+    <View style={styles.panelError}>
+      <Text accessibilityRole="alert" style={styles.panelErrorText}>{message}</Text>
+      {onRetry && <AccessibleButton label="Reintentar" style={styles.secondaryButton} textStyle={styles.secondaryButtonText} onPress={onRetry} />}
+    </View>
+  );
+}
+
+function readableDate(dateKey: string) {
+  return new Date(`${dateKey}T12:00:00`).toLocaleDateString("es-ES", { day: "numeric", month: "short", year: "numeric" });
+}
+
 type LowStockAlert = ProductItem;
 type ExpiryAlert = {
   id: string;
@@ -2806,14 +3131,18 @@ type HomeAlerts = {
 function AlertsPanel({
   homeId,
   onClose,
+  onInventory,
 }: {
   homeId: string;
   onClose: () => void;
+  onInventory: () => void;
 }) {
   const qc = useQueryClient();
+  const [filter, setFilter] = useState<"all" | "stock" | "expired" | "upcoming">("all");
+  const [days, setDays] = useState<"7" | "14" | "30">("14");
   const alerts = useQuery<HomeAlerts>({
-    queryKey: ["alerts", homeId],
-    queryFn: () => request(`/api/homes/${homeId}/alerts`),
+    queryKey: ["alerts", homeId, days],
+    queryFn: () => request(`/api/homes/${homeId}/alerts?days=${days}`),
   });
   const consume = useMutation({
     mutationFn: (batch: ExpiryAlert) =>
@@ -2832,22 +3161,19 @@ function AlertsPanel({
       qc.invalidateQueries({ queryKey: ["alerts", homeId] });
       qc.invalidateQueries({ queryKey: ["products", homeId] });
     },
-    onError: (error) =>
-      Alert.alert("No se pudo actualizar el lote", error.message),
   });
   const exhaust = (batch: ExpiryAlert) =>
-    Alert.alert(
+    confirmDestructiveAction(
       "Marcar lote agotado",
       `Se retirarán ${batch.quantity} ${batch.unit} de ${batch.productName}.`,
-      [
-        { text: "Cancelar", style: "cancel" },
-        {
-          text: "Confirmar",
-          style: "destructive",
-          onPress: () => consume.mutate(batch),
-        },
-      ],
+      "Retirar lote",
+      () => consume.mutate(batch),
     );
+  const stock = [...(alerts.data?.lowStock ?? [])].sort((a, b) => a.quantity - b.quantity);
+  const batches = alerts.data?.expiring ?? [];
+  const expired = batches.filter((batch) => batch.daysRemaining < 0);
+  const upcoming = batches.filter((batch) => batch.daysRemaining >= 0);
+  const visibleBatches = filter === "expired" ? expired : filter === "upcoming" ? upcoming : batches;
   return (
     <View style={{ flex: 1 }}>
       <View style={styles.secondaryHeader}>
@@ -2861,21 +3187,33 @@ function AlertsPanel({
         </Pressable>
         <View>
           <Text style={styles.eyebrow}>INVENTARIO</Text>
-          <Text style={styles.brand}>Alertas</Text>
+          <Text style={styles.brand} accessibilityRole="header">Alertas</Text>
         </View>
       </View>
       {alerts.isLoading ? (
         <ActivityIndicator />
+      ) : alerts.isError ? (
+        <PanelError message="No se pudieron cargar las alertas." onRetry={() => void alerts.refetch()} />
       ) : (
-        <ScrollView contentContainerStyle={{ gap: 12, paddingBottom: 40 }}>
+        <ScrollView contentContainerStyle={styles.panelContent}>
+          <View style={styles.panelToolbar}>
+            <PanelFilters label="Tipo de alerta" value={filter} onChange={setFilter} options={[
+              ["all", "Todas"], ["stock", `Stock bajo · ${stock.length}`],
+              ["expired", `Caducados · ${expired.length}`], ["upcoming", `Próximos · ${upcoming.length}`],
+            ]} />
+            {filter !== "stock" && <PanelFilters label="Horizonte de caducidad" value={days} onChange={setDays}
+              options={[["7", "7 días"], ["14", "14 días"], ["30", "30 días"]]} />}
+          </View>
+          {consume.error && <PanelError message={`No se pudo retirar el lote. ${messageFrom(consume.error)}`} />}
+          {(filter === "all" || filter === "stock") && <>
           <Text style={styles.sectionTitle}>Stock bajo</Text>
-          {alerts.data?.lowStock.length ? (
-            alerts.data.lowStock.map((product) => (
+          {stock.length ? (
+            stock.map((product) => (
               <View key={product.id} style={styles.card}>
                 <View style={styles.inventoryHeader}>
                   <View style={{ flex: 1 }}>
                     <Text style={styles.cardTitle}>{product.name}</Text>
-                    <Text style={styles.muted}>
+                    <Text style={styles.panelMeta}>
                       Mínimo: {product.minimumQuantity} {product.unit} ·{" "}
                       {product.location ?? "Sin ubicación"}
                     </Text>
@@ -2888,30 +3226,35 @@ function AlertsPanel({
               </View>
             ))
           ) : (
-            <Text style={styles.muted}>No hay productos bajo mínimos.</Text>
+            <Text style={styles.panelMeta}>No hay productos bajo mínimos.</Text>
           )}
-          <Text style={styles.sectionTitle}>Próximas caducidades</Text>
-          {alerts.data?.expiring.length ? (
-            alerts.data.expiring.map((batch) => (
+          {stock.length > 0 && <AccessibleButton label="Abrir inventario" style={styles.secondaryButton} textStyle={styles.secondaryButtonText} onPress={onInventory} />}
+          </>}
+          {filter !== "stock" && <>
+          <Text style={styles.sectionTitle}>{filter === "expired" ? "Lotes caducados" : filter === "upcoming" ? "Próximas caducidades" : "Caducidades"}</Text>
+          {visibleBatches.length ? (
+            visibleBatches.map((batch) => (
               <View key={batch.id} style={styles.card}>
                 <View style={styles.inventoryHeader}>
                   <View style={{ flex: 1 }}>
                     <Text style={styles.cardTitle}>{batch.productName}</Text>
-                    <Text style={styles.muted}>
-                      {batch.expiresOn} ·{" "}
+                    <Text style={styles.panelMeta}>
+                      {readableDate(batch.expiresOn)} ·{" "}
                       {batch.daysRemaining < 0
                         ? `Caducó hace ${Math.abs(batch.daysRemaining)} días`
                         : batch.daysRemaining === 0
                           ? "Caduca hoy"
                           : `${batch.daysRemaining} días`}
                     </Text>
-                    <Text style={styles.muted}>
+                    <Text style={styles.panelMeta}>
                       {batch.quantity} {batch.unit}
                       {batch.lotCode ? ` · Lote ${batch.lotCode}` : ""}
                       {batch.location ? ` · ${batch.location}` : ""}
                     </Text>
                   </View>
                   <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={`Marcar como agotado el lote de ${batch.productName}`}
                     style={styles.expiryAction}
                     disabled={consume.isPending}
                     onPress={() => exhaust(batch)}
@@ -2922,11 +3265,9 @@ function AlertsPanel({
               </View>
             ))
           ) : (
-            <Text style={styles.muted}>
-              No hay lotes que caduquen en los próximos{" "}
-              {alerts.data?.thresholdDays ?? 14} días.
-            </Text>
+            <Text style={styles.panelMeta}>{filter === "expired" ? "No hay lotes caducados." : `No hay lotes que revisar en este periodo de ${days} días.`}</Text>
           )}
+          </>}
         </ScrollView>
       )}
     </View>
@@ -2956,6 +3297,57 @@ function RemindersPanel({
     queryFn: () => request(`/api/homes/${homeId}/reminders`),
   });
   const [notificationStatus, setNotificationStatus] = useState("");
+  const [filter, setFilter] = useState<"pending" | "sent">("pending");
+  const [editorOpen, setEditorOpen] = useState(false);
+  const [targetType, setTargetType] = useState<ReminderItem["targetType"]>("Task");
+  const [targetId, setTargetId] = useState("");
+  const [date, setDate] = useState("");
+  const [time, setTime] = useState("");
+  const [draftKey, setDraftKey] = useState("");
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  const resource = targetType === "Task" ? "tasks" : "events";
+  const targets = useQuery<CalendarItem[]>({
+    queryKey: [resource, homeId],
+    queryFn: () => request(`/api/homes/${homeId}/${resource}`),
+    enabled: editorOpen,
+  });
+  const availableTargets = (targets.data ?? []).filter((item) => item.status !== "Completed");
+  const scheduledAt = new Date(`${date}T${time}:00`);
+  const validSchedule = /^\d{4}-\d{2}-\d{2}$/.test(date) && /^([01]\d|2[0-3]):[0-5]\d$/.test(time) &&
+    scheduledAt.getTime() > now && toDateKey(scheduledAt) === date;
+  const openEditor = () => {
+    const suggested = new Date(now + 60 * 60 * 1000);
+    setDate(toDateKey(suggested));
+    setTime(`${String(suggested.getHours()).padStart(2, "0")}:${String(suggested.getMinutes()).padStart(2, "0")}`);
+    setTargetType("Task");
+    setTargetId("");
+    setDraftKey(newOperationKey("reminder"));
+    create.reset();
+    setEditorOpen(true);
+  };
+  const create = useMutation({
+    mutationFn: (): Promise<ReminderItem> => request(`/api/homes/${homeId}/reminders`, {
+      method: "POST",
+      body: JSON.stringify({ targetType, targetId, scheduledAt: scheduledAt.toISOString(), idempotencyKey: draftKey }),
+    }),
+    onSuccess: async (reminder) => {
+      setEditorOpen(false);
+      setFilter("pending");
+      void qc.invalidateQueries({ queryKey: ["reminders", homeId] });
+      if (Platform.OS === "web") return;
+      try {
+        if (await configureNotifications() === "local") {
+          await scheduleLocalReminder(reminder.title, new Date(reminder.scheduledAt), reminder.id);
+        }
+      } catch {
+        setNotificationStatus("Recordatorio guardado. Revisa los permisos de notificaciones del dispositivo.");
+      }
+    },
+  });
   const cancel = useMutation({
     mutationFn: (id: string) =>
       queueableRequest(homeId, `/api/homes/${homeId}/reminders/${id}`, {
@@ -2965,7 +3357,6 @@ function RemindersPanel({
       await cancelLocalReminder(id);
       qc.invalidateQueries({ queryKey: ["reminders", homeId] });
     },
-    onError: (error) => Alert.alert("No se pudo cancelar", error.message),
   });
   const enable = async () => {
     try {
@@ -2994,59 +3385,100 @@ function RemindersPanel({
         </Pressable>
         <View>
           <Text style={styles.eyebrow}>AGENDA Y TAREAS</Text>
-          <Text style={styles.brand}>Recordatorios</Text>
+          <Text style={styles.brand} accessibilityRole="header">Recordatorios</Text>
         </View>
       </View>
-      <Pressable style={styles.createButton} onPress={enable}>
-        <Text style={styles.createButtonText}>
-          Activar notificaciones en este dispositivo
-        </Text>
-      </Pressable>
+      <View style={styles.panelActionRow}>
+        <AccessibleButton label="＋ Nuevo recordatorio" style={styles.button} textStyle={styles.buttonText} onPress={openEditor} />
+        {Platform.OS !== "web" && <AccessibleButton label="Activar notificaciones" style={styles.secondaryButton} textStyle={styles.secondaryButtonText} onPress={enable} />}
+      </View>
       {!!notificationStatus && (
         <Text style={styles.notificationHelp}>{notificationStatus}</Text>
       )}
       {reminders.isLoading ? (
         <ActivityIndicator />
+      ) : reminders.isError ? (
+        <PanelError message="No se pudieron cargar los recordatorios." onRetry={() => void reminders.refetch()} />
       ) : (
-        <ScrollView contentContainerStyle={{ gap: 12, paddingBottom: 40 }}>
-          {reminders.data?.length ? (
-            reminders.data.map((reminder) => (
+        <ScrollView contentContainerStyle={styles.panelContent}>
+          <PanelFilters label="Estado del recordatorio" value={filter} onChange={setFilter} options={[
+            ["pending", `Pendientes · ${reminders.data?.filter((item) => !item.sentAt).length ?? 0}`],
+            ["sent", `Enviados · ${reminders.data?.filter((item) => !!item.sentAt).length ?? 0}`],
+          ]} />
+          {cancel.error && <PanelError message={`No se pudo cancelar. ${messageFrom(cancel.error)}`} />}
+          {(reminders.data ?? []).filter((reminder) => filter === "sent" ? reminder.sentAt : !reminder.sentAt)
+            .sort((a, b) => filter === "sent" ? Date.parse(b.sentAt!) - Date.parse(a.sentAt!) : Date.parse(a.scheduledAt) - Date.parse(b.scheduledAt))
+            .map((reminder) => (
               <View key={reminder.id} style={styles.card}>
                 <View style={styles.inventoryHeader}>
                   <View style={{ flex: 1 }}>
                     <Text style={styles.cardTitle}>{reminder.title}</Text>
-                    <Text style={styles.muted}>
-                      {new Date(reminder.scheduledAt).toLocaleString("es-ES")}
-                      {reminder.sentAt ? " · Enviado" : " · Pendiente"}
+                    <Text style={styles.panelMeta}>
+                      {new Date(reminder.sentAt ?? reminder.scheduledAt).toLocaleString("es-ES", { dateStyle: "medium", timeStyle: "short" })}
+                      {reminder.sentAt ? " · Enviado" : Date.parse(reminder.scheduledAt) < now ? " · Hora programada pasada" : ""}
                     </Text>
                     {reminder.lastError && (
-                      <Text style={styles.reminderError}>
-                        Último intento: {reminder.lastError}
-                      </Text>
+                      <Text style={styles.reminderError}>El último intento de envío falló.</Text>
                     )}
                   </View>
                   {!reminder.sentAt && (
                     <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={`Cancelar ${reminder.title}`}
                       style={styles.expiryAction}
                       disabled={cancel.isPending}
-                      onPress={() => cancel.mutate(reminder.id)}
+                      onPress={() => confirmDestructiveAction("Cancelar recordatorio", reminder.title, "Quitar aviso", () => cancel.mutate(reminder.id))}
                     >
                       <Text style={styles.expiryActionText}>Cancelar</Text>
                     </Pressable>
                   )}
                 </View>
               </View>
-            ))
-          ) : (
+            ))}
+          {!(reminders.data ?? []).some((reminder) => filter === "sent" ? reminder.sentAt : !reminder.sentAt) && (
             <View style={styles.empty}>
-              <Text style={styles.cardTitle}>Sin recordatorios</Text>
-              <Text style={styles.muted}>
-                Puedes añadirlos al crear una tarea o un evento.
-              </Text>
+              <Text style={styles.cardTitle}>{filter === "sent" ? "Aún no hay avisos enviados" : "No tienes recordatorios pendientes"}</Text>
             </View>
           )}
         </ScrollView>
       )}
+      <Modal visible={editorOpen} transparent animationType="fade" onRequestClose={() => setEditorOpen(false)}>
+        <View style={styles.modalBackdrop}>
+          <View style={[styles.modalCard, styles.budgetModalCard]}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>Nuevo recordatorio</Text>
+              <Pressable accessibilityRole="button" accessibilityLabel="Cerrar recordatorio" style={styles.closeButton} onPress={() => setEditorOpen(false)}>
+                <Text style={styles.closeButtonText}>×</Text>
+              </Pressable>
+            </View>
+            <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.panelEditor}>
+              <PanelFilters label="Tipo de recordatorio" value={targetType} onChange={(value) => { setTargetType(value); setTargetId(""); }}
+                options={[["Task", "Tarea"], ["Event", "Evento"]]} />
+              {targets.isLoading ? <ActivityIndicator /> : targets.isError
+                ? <PanelError message="No se pudo cargar la lista." onRetry={() => void targets.refetch()} />
+                : availableTargets.length === 0 ? <Text style={styles.panelMeta}>No hay elementos disponibles de este tipo.</Text>
+                : <View style={styles.panelChoiceList}>
+                  <ScrollView nestedScrollEnabled keyboardShouldPersistTaps="handled">
+                    {availableTargets.map((item) => (
+                      <Pressable key={item.id} accessibilityRole="radio" accessibilityState={{ selected: targetId === item.id }}
+                        style={[styles.panelChoice, targetId === item.id && styles.panelFilterActive]} onPress={() => setTargetId(item.id)}>
+                        <Text style={styles.panelFilterText}>{item.title}</Text>
+                      </Pressable>
+                    ))}
+                  </ScrollView>
+                </View>}
+              <Text style={styles.fieldLabel}>Fecha y hora del aviso</Text>
+              <View style={styles.panelActionRow}>
+                <TextInput accessibilityLabel="Fecha del aviso" style={[styles.input, { flex: 1 }]} placeholder="AAAA-MM-DD" value={date} onChangeText={setDate} />
+                <TextInput accessibilityLabel="Hora del aviso" style={styles.input} placeholder="HH:MM" value={time} onChangeText={setTime} />
+              </View>
+              {create.error && <PanelError message={messageFrom(create.error)} />}
+            </ScrollView>
+            <AccessibleButton label="Guardar recordatorio" style={styles.button} textStyle={styles.buttonText}
+              busy={create.isPending} disabled={!validSchedule || !availableTargets.some((item) => item.id === targetId)} onPress={() => create.mutate()} />
+          </View>
+        </View>
+      </Modal>
     </View>
   );
 }
@@ -3937,6 +4369,10 @@ function BudgetPanel({
   const [month, setMonth] = useState(currentDate.slice(0, 7));
   const [entryType, setEntryType] = useState<"Income" | "Expense">("Expense");
   const [entryOpen, setEntryOpen] = useState(false);
+  const [editing, setEditing] = useState<BudgetEntryItem>();
+  const [entryFilter, setEntryFilter] = useState<"all" | "Income" | "Expense">("all");
+  const [categoryFilter, setCategoryFilter] = useState("");
+  const [budgetSearch, setBudgetSearch] = useState("");
   const [description, setDescription] = useState("");
   const [amount, setAmount] = useState("");
   const [occurredOn, setOccurredOn] = useState(currentDate);
@@ -3956,8 +4392,8 @@ function BudgetPanel({
     mutationFn: () => {
       const finalCategory =
         category === customBudgetCategory ? customCategory.trim() : category;
-      return request(`/api/homes/${homeId}/budget/entries`, {
-        method: "POST",
+      return request(`/api/homes/${homeId}/budget/entries${editing ? `/${editing.id}` : ""}`, {
+        method: editing ? "PUT" : "POST",
         body: JSON.stringify({
           type: entryType,
           category: finalCategory,
@@ -3970,10 +4406,12 @@ function BudgetPanel({
     },
     onSuccess: () => {
       setEntryOpen(false);
+      setMonth(occurredOn.slice(0, 7));
+      setEntryFilter("all");
+      setCategoryFilter("");
+      setBudgetSearch("");
       refresh();
     },
-    onError: (error) =>
-      Alert.alert("No se pudo guardar el movimiento", messageFrom(error)),
   });
   const removeEntry = useMutation({
     mutationFn: (entryId: string) =>
@@ -3981,33 +4419,32 @@ function BudgetPanel({
         method: "DELETE",
       }),
     onSuccess: refresh,
-    onError: (error) =>
-      Alert.alert("No se pudo eliminar el movimiento", messageFrom(error)),
   });
-  const openEntry = (type: "Income" | "Expense") => {
+  const openEntry = (type: "Income" | "Expense", entry?: BudgetEntryItem) => {
     const categories = type === "Income" ? incomeCategories : expenseCategories;
+    const usesCustomCategory = entry !== undefined && !categories.includes(entry.category);
+    createEntry.reset();
+    setEditing(entry);
     setEntryType(type);
-    setDescription("");
-    setAmount("");
+    setDescription(entry?.description ?? "");
+    setAmount(entry ? String(entry.amount).replace(".", ",") : "");
     setOccurredOn(
-      month === currentDate.slice(0, 7) ? currentDate : `${month}-01`,
+      entry?.occurredOn ?? (month === currentDate.slice(0, 7) ? currentDate : `${month}-01`),
     );
-    setCategory(categories[0]);
-    setCustomCategory("");
-    setNotes("");
+    setCategory(usesCustomCategory ? customBudgetCategory : entry?.category ?? categories[0]);
+    setCustomCategory(usesCustomCategory ? entry.category : "");
+    setNotes(entry?.notes ?? "");
     setEntryOpen(true);
   };
-  const incomes =
-    budget.data?.entries.filter((entry) => entry.type === "Income") ?? [];
-  const expenses =
-    budget.data?.entries.filter((entry) => entry.type === "Expense") ?? [];
-  const expensesByCategory = expenses.reduce<Record<string, BudgetEntryItem[]>>(
-    (groups, entry) => {
-      (groups[entry.category] ??= []).push(entry);
-      return groups;
-    },
-    {},
-  );
+  const matchingEntries = (budget.data?.entries ?? []).filter((entry) =>
+    (entryFilter === "all" || entry.type === entryFilter) &&
+    (!categoryFilter || entry.category === categoryFilter) &&
+    `${entry.description} ${entry.category} ${entry.notes ?? ""}`.toLocaleLowerCase("es-ES")
+      .includes(budgetSearch.trim().toLocaleLowerCase("es-ES")));
+  const changeMonth = (nextMonth: string) => {
+    setMonth(nextMonth);
+    setCategoryFilter("");
+  };
   const availableCategories =
     entryType === "Income" ? incomeCategories : expenseCategories;
   const finalCategory =
@@ -4023,8 +4460,8 @@ function BudgetPanel({
     <View key={entry.id} style={styles.budgetEntryRow}>
       <View style={{ flex: 1 }}>
         <Text style={styles.budgetEntryTitle}>{entry.description}</Text>
-        <Text style={styles.muted}>
-          {entry.occurredOn}
+        <Text style={styles.panelMeta}>
+          {readableDate(entry.occurredOn)} · {entry.category}
           {entry.shoppingListItemId ? " · Vinculado a Compras" : ""}
         </Text>
         {!!entry.notes && <Text style={styles.budgetNotes}>{entry.notes}</Text>}
@@ -4040,29 +4477,26 @@ function BudgetPanel({
         {entry.type === "Income" ? "+" : "−"}
         {formatMoney(entry.amount)}
       </Text>
-      {!entry.shoppingListItemId && (
+      {!entry.shoppingListItemId && <View style={styles.budgetEntryActions}>
+        <AccessibleButton label={`Editar ${entry.description}`}
+          style={styles.secondaryButton} textStyle={styles.secondaryButtonText}
+          onPress={() => openEntry(entry.type, entry)}><Text style={styles.secondaryButtonText}>Editar</Text></AccessibleButton>
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={`Eliminar ${entry.description}`}
           style={styles.budgetDelete}
           onPress={() =>
-            Alert.alert(
+            confirmDestructiveAction(
               "Eliminar movimiento",
               `Se eliminará “${entry.description}”.`,
-              [
-                { text: "Cancelar", style: "cancel" },
-                {
-                  text: "Eliminar",
-                  style: "destructive",
-                  onPress: () => removeEntry.mutate(entry.id),
-                },
-              ],
+              "Eliminar",
+              () => removeEntry.mutate(entry.id),
             )
           }
         >
           <Text style={styles.budgetDeleteText}>×</Text>
         </Pressable>
-      )}
+      </View>}
     </View>
   );
 
@@ -4088,7 +4522,7 @@ function BudgetPanel({
             accessibilityRole="button"
             accessibilityLabel="Mes anterior"
             style={styles.budgetMonthButton}
-            onPress={() => setMonth(shiftBudgetMonth(month, -1))}
+            onPress={() => changeMonth(shiftBudgetMonth(month, -1))}
           >
             <Text style={styles.budgetMonthButtonText}>‹</Text>
           </Pressable>
@@ -4102,15 +4536,19 @@ function BudgetPanel({
             accessibilityRole="button"
             accessibilityLabel="Mes siguiente"
             style={styles.budgetMonthButton}
-            onPress={() => setMonth(shiftBudgetMonth(month, 1))}
+            onPress={() => changeMonth(shiftBudgetMonth(month, 1))}
           >
             <Text style={styles.budgetMonthButtonText}>›</Text>
           </Pressable>
         </View>
         {budget.isLoading ? (
           <ActivityIndicator />
+        ) : budget.isError ? (
+          <PanelError message="No se pudo cargar el presupuesto." onRetry={() => void budget.refetch()} />
         ) : (
           <>
+            {month !== currentDate.slice(0, 7) && <AccessibleButton label="Volver a este mes" style={styles.secondaryButton} textStyle={styles.secondaryButtonText}
+              onPress={() => changeMonth(currentDate.slice(0, 7))} />}
             <View style={styles.budgetSummaryGrid}>
               <View style={[styles.budgetSummaryCard, styles.budgetIncomeCard]}>
                 <Text style={styles.budgetSummaryLabel}>Ingresos</Text>
@@ -4154,40 +4592,38 @@ function BudgetPanel({
               <View style={styles.card}>
                 <Text style={styles.cardTitle}>Gastos por categoría</Text>
                 {budget.data.expenseCategories.map((item) => (
-                  <View key={item.category} style={styles.budgetCategoryRow}>
+                    <Pressable key={item.category} accessibilityRole="button"
+                      accessibilityState={{ selected: categoryFilter === item.category }}
+                      style={styles.budgetCategoryRow} onPress={() => {
+                        setCategoryFilter((current) => current === item.category ? "" : item.category);
+                        setEntryFilter("Expense");
+                      }}>
                     <View style={{ flex: 1 }}>
                       <Text style={styles.budgetEntryTitle}>{item.category}</Text>
-                      <Text style={styles.muted}>
+                      <Text style={styles.panelMeta}>
                         {item.entries} {item.entries === 1 ? "movimiento" : "movimientos"}
                       </Text>
+                      <View style={styles.budgetCategoryTrack} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+                        <View style={[styles.budgetCategoryFill, { width: `${item.total / Math.max(budget.data?.totalExpenses ?? 0, item.total) * 100}%` }]} />
+                      </View>
                     </View>
                     <Text style={styles.budgetCategoryTotal}>
                       {formatMoney(item.total)}
                     </Text>
-                  </View>
+                  </Pressable>
                 ))}
               </View>
             )}
             <View style={styles.card}>
-              <Text style={styles.cardTitle}>Ingresos detallados</Text>
-              {incomes.length ? (
-                incomes.map(renderEntry)
-              ) : (
-                <Text style={styles.muted}>Todavía no hay ingresos este mes.</Text>
-              )}
-            </View>
-            <View style={styles.card}>
-              <Text style={styles.cardTitle}>Gastos detallados</Text>
-              {Object.keys(expensesByCategory).length ? (
-                Object.entries(expensesByCategory).map(([group, entries]) => (
-                  <View key={group} style={styles.budgetGroup}>
-                    <Text style={styles.budgetGroupTitle}>{group}</Text>
-                    {entries.map(renderEntry)}
-                  </View>
-                ))
-              ) : (
-                <Text style={styles.muted}>Todavía no hay gastos este mes.</Text>
-              )}
+              <View style={styles.panelToolbar}>
+                <Text style={styles.cardTitle}>Movimientos</Text>
+                <PanelFilters label="Tipo de movimiento" value={entryFilter} onChange={(value) => { setEntryFilter(value); setCategoryFilter(""); }}
+                  options={[["all", "Todos"], ["Income", "Ingresos"], ["Expense", "Gastos"]]} />
+                {categoryFilter !== "" && <AccessibleButton label={`Quitar filtro: ${categoryFilter}`} style={styles.secondaryButton} textStyle={styles.secondaryButtonText} onPress={() => setCategoryFilter("")} />}
+                <TextInput accessibilityLabel="Buscar movimientos" placeholder="Buscar por concepto o categoría" style={styles.input} value={budgetSearch} onChangeText={setBudgetSearch} />
+              </View>
+              {removeEntry.error && <PanelError message={`No se pudo eliminar. ${messageFrom(removeEntry.error)}`} />}
+              {matchingEntries.length ? matchingEntries.map(renderEntry) : <Text style={styles.panelMeta}>No hay movimientos en esta vista.</Text>}
             </View>
           </>
         )}
@@ -4202,7 +4638,7 @@ function BudgetPanel({
           <View style={[styles.modalCard, styles.budgetModalCard]}>
             <View style={styles.modalHeader}>
               <Text style={styles.modalTitle}>
-                {entryType === "Income" ? "Añadir ingreso" : "Añadir gasto"}
+                {editing ? "Editar movimiento" : entryType === "Income" ? "Añadir ingreso" : "Añadir gasto"}
               </Text>
               <Pressable
                 accessibilityRole="button"
@@ -4283,6 +4719,7 @@ function BudgetPanel({
                 value={notes}
                 onChangeText={setNotes}
               />
+              {createEntry.error && <PanelError message={messageFrom(createEntry.error)} />}
               <View style={styles.modalActions}>
                 <AccessibleButton
                   label="Cancelar"
@@ -4412,6 +4849,9 @@ function IssuesPanel({
 }) {
   const qc = useQueryClient();
   const [createOpen, setCreateOpen] = useState(false);
+  const [filter, setFilter] = useState<"open" | "resolved" | "all">("open");
+  const [search, setSearch] = useState("");
+  const [priority, setPriority] = useState<"Normal" | "High" | "Urgent">("Normal");
   const [attachmentIssue, setAttachmentIssue] = useState<IssueItem>();
   const [pickedAttachment, setPickedAttachment] =
     useState<DocumentPicker.DocumentPickerAsset>();
@@ -4432,7 +4872,7 @@ function IssuesPanel({
           title,
           description,
           location,
-          priority: "Normal",
+          priority,
           assignedUserId: assignee,
         }),
       }),
@@ -4441,10 +4881,12 @@ function IssuesPanel({
       setDescription("");
       setLocation("");
       setAssignee(undefined);
+      setPriority("Normal");
+      setFilter("open");
+      setSearch("");
       setCreateOpen(false);
       refresh();
     },
-    onError: (error) => Alert.alert("No se pudo registrar", messageFrom(error)),
   });
   const update = useMutation({
     mutationFn: ({ id, status }: { id: string; status: string }) =>
@@ -4453,8 +4895,6 @@ function IssuesPanel({
         body: JSON.stringify({ status }),
       }),
     onSuccess: refresh,
-    onError: (error) =>
-      Alert.alert("No se pudo actualizar", messageFrom(error)),
   });
   const createTask = useMutation({
     mutationFn: (id: string) =>
@@ -4543,6 +4983,16 @@ function IssuesPanel({
     openStoredFile(attachment).catch((error) =>
       Alert.alert("No se pudo abrir", messageFrom(error)),
     );
+  const allIssues = issues.data ?? [];
+  const openCount = allIssues.filter((issue) => issue.status !== "Resolved").length;
+  const priorityOrder: Record<string, number> = { Urgent: 0, High: 1, Normal: 2, Low: 3 };
+  const visibleIssues = allIssues.filter((issue) => {
+    const matchesStatus = filter === "all" || (filter === "resolved") === (issue.status === "Resolved");
+    const assigneeName = members.find((member) => member.userId === issue.assignedUserId)?.name;
+    return matchesStatus && [issue.title, issue.description, issue.location, assigneeName]
+      .some((value) => value?.toLocaleLowerCase("es-ES").includes(search.trim().toLocaleLowerCase("es-ES")));
+  }).sort((a, b) => Number(a.status === "Resolved") - Number(b.status === "Resolved") ||
+    (priorityOrder[a.priority] ?? 2) - (priorityOrder[b.priority] ?? 2));
   return (
     <View style={{ flex: 1 }}>
       <View style={styles.secondaryHeader}>
@@ -4556,7 +5006,7 @@ function IssuesPanel({
         </Pressable>
         <View>
           <Text style={styles.eyebrow}>MANTENIMIENTO</Text>
-          <Text style={styles.modalTitle}>Incidencias</Text>
+          <Text style={styles.brand} accessibilityRole="header">Incidencias</Text>
         </View>
       </View>
       <Pressable
@@ -4568,10 +5018,20 @@ function IssuesPanel({
       </Pressable>
       {issues.isLoading ? (
         <ActivityIndicator />
+      ) : issues.isError ? (
+        <PanelError message="No se pudieron cargar las incidencias." onRetry={() => void issues.refetch()} />
       ) : (
-        <ScrollView contentContainerStyle={{ gap: 12, paddingBottom: 40 }}>
-          {issues.data?.length ? (
-            issues.data.map((issue) => {
+        <ScrollView contentContainerStyle={styles.panelContent}>
+          <View style={styles.panelToolbar}>
+            <PanelFilters label="Estado de incidencia" value={filter} onChange={setFilter} options={[
+              ["open", `Abiertas · ${openCount}`],
+              ["resolved", `Resueltas · ${allIssues.length - openCount}`], ["all", "Todas"],
+            ]} />
+            <TextInput accessibilityLabel="Buscar incidencias" placeholder="Buscar por incidencia, lugar o responsable" style={styles.input} value={search} onChangeText={setSearch} />
+          </View>
+          {update.error && <PanelError message={`No se pudo actualizar la incidencia. ${messageFrom(update.error)}`} />}
+          {visibleIssues.length ? (
+            visibleIssues.map((issue) => {
               const member = members.find(
                 (x) => x.userId === issue.assignedUserId,
               );
@@ -4580,7 +5040,7 @@ function IssuesPanel({
                   <View style={styles.inventoryHeader}>
                     <View style={{ flex: 1 }}>
                       <Text style={styles.cardTitle}>{issue.title}</Text>
-                      <Text style={styles.muted}>
+                      <Text style={styles.panelMeta}>
                         {issue.location ?? "Sin ubicación"} ·{" "}
                         {member?.name ?? "Sin responsable"}
                       </Text>
@@ -4596,6 +5056,9 @@ function IssuesPanel({
                       </Text>
                     </View>
                   </View>
+                  {issue.priority !== "Normal" && (
+                    <Text style={styles.panelPriority}>Prioridad {priorityLabels[issue.priority]?.toLocaleLowerCase("es-ES") ?? issue.priority}</Text>
+                  )}
                   {issue.description && (
                     <Text style={styles.issueDescription}>
                       {issue.description}
@@ -4638,6 +5101,8 @@ function IssuesPanel({
                     {issue.status !== "Repairing" &&
                       issue.status !== "Resolved" && (
                         <Pressable
+                          accessibilityRole="button"
+                          disabled={update.isPending}
                           style={styles.statusChip}
                           onPress={() =>
                             update.mutate({ id: issue.id, status: "Repairing" })
@@ -4648,6 +5113,8 @@ function IssuesPanel({
                       )}
                     {issue.status !== "Resolved" && (
                       <Pressable
+                        accessibilityRole="button"
+                        disabled={update.isPending}
                         style={styles.statusChip}
                         onPress={() =>
                           update.mutate({ id: issue.id, status: "Resolved" })
@@ -4656,7 +5123,13 @@ function IssuesPanel({
                         <Text style={styles.statusText}>Resolver</Text>
                       </Pressable>
                     )}
-                    {!issue.linkedTaskId && (
+                    {issue.status === "Resolved" && (
+                      <Pressable accessibilityRole="button" disabled={update.isPending} style={styles.statusChip}
+                        onPress={() => update.mutate({ id: issue.id, status: "Pending" })}>
+                        <Text style={styles.statusText}>Reabrir</Text>
+                      </Pressable>
+                    )}
+                    {issue.status !== "Resolved" && !issue.linkedTaskId && (
                       <Pressable
                         style={styles.statusChip}
                         onPress={() => createTask.mutate(issue.id)}
@@ -4670,10 +5143,7 @@ function IssuesPanel({
             })
           ) : (
             <View style={styles.empty}>
-              <Text style={styles.cardTitle}>Todo funciona</Text>
-              <Text style={styles.muted}>
-                No hay incidencias domésticas registradas.
-              </Text>
+              <Text style={styles.cardTitle}>{search.trim() ? "No hay coincidencias" : filter === "resolved" ? "No hay incidencias resueltas" : "No hay incidencias en esta vista"}</Text>
             </View>
           )}
         </ScrollView>
@@ -4734,6 +5204,10 @@ function IssuesPanel({
                 </Pressable>
               ))}
             </ScrollView>
+            <Text style={styles.fieldLabel}>Prioridad</Text>
+            <PanelFilters label="Prioridad de la incidencia" value={priority} onChange={setPriority}
+              options={[["Normal", "Normal"], ["High", "Alta"], ["Urgent", "Urgente"]]} />
+            {create.error && <PanelError message={messageFrom(create.error)} />}
             <View style={styles.modalActions}>
               <Pressable
                 style={styles.secondaryButton}
@@ -5317,6 +5791,9 @@ function CreateResourceModal({
   assignee,
   taskBoardId,
   reminderMinutes,
+  productCategory,
+  productDetails,
+  productError,
   members,
   taskBoards,
   isSaving,
@@ -5327,6 +5804,8 @@ function CreateResourceModal({
   onAssignee,
   onTaskBoard,
   onReminder,
+  onProductCategory,
+  onProductDetails,
   onClose,
   onSave,
 }: {
@@ -5339,6 +5818,9 @@ function CreateResourceModal({
   assignee?: string;
   taskBoardId?: string;
   reminderMinutes: string;
+  productCategory: string;
+  productDetails: typeof initialProductDetails;
+  productError?: string;
   members: Member[];
   taskBoards: TaskBoardDefinition[];
   isSaving: boolean;
@@ -5349,11 +5831,16 @@ function CreateResourceModal({
   onAssignee: (value?: string) => void;
   onTaskBoard: (value?: string) => void;
   onReminder: (value: string) => void;
+  onProductCategory: (value: string) => void;
+  onProductDetails: (value: typeof initialProductDetails) => void;
   onClose: () => void;
   onSave: () => void;
 }) {
   const needsDate = kind === "tasks" || kind === "events" || kind === "meals";
   const validTaskTime = /^([01]\d|2[0-3]):[0-5]\d$/.test(time);
+  const invalidProduct = kind === "products" && (!productDetails.unit.trim() ||
+    !Number.isFinite(inventoryNumber(productDetails.quantity)) || !Number.isFinite(inventoryNumber(productDetails.minimum)));
+  const blocked = !title.trim() || (kind === "tasks" && !validTaskTime) || invalidProduct || isSaving;
   return (
     <Modal
       visible={visible}
@@ -5362,7 +5849,7 @@ function CreateResourceModal({
       onRequestClose={onClose}
     >
       <View style={styles.modalBackdrop}>
-        <View style={styles.modalCard}>
+        <View style={[styles.modalCard, kind === "products" && styles.budgetModalCard]}>
           <View style={styles.modalHeader}>
             <View>
               <Text style={styles.eyebrow}>NUEVO</Text>
@@ -5399,6 +5886,8 @@ function CreateResourceModal({
               <TextInput
                 autoFocus
                 style={styles.input}
+                accessibilityLabel={kind === "products" ? "Nombre del producto" : undefined}
+                maxLength={kind === "products" ? 120 : undefined}
                 placeholder={createPlaceholders[kind]}
                 value={title}
                 onChangeText={onTitle}
@@ -5415,6 +5904,28 @@ function CreateResourceModal({
                 onChangeText={onDate}
               />
             </>
+          )}
+          {kind === "products" && (
+            <ScrollView style={styles.productCreationFields} keyboardShouldPersistTaps="handled" contentContainerStyle={styles.panelEditor}>
+              <Text style={styles.fieldLabel}>Cantidad inicial y unidad</Text>
+              <View style={styles.panelActionRow}>
+                <TextInput accessibilityLabel="Cantidad inicial" style={[styles.input, { flex: 1 }]} keyboardType="decimal-pad" value={productDetails.quantity}
+                  onChangeText={(quantity) => onProductDetails({ ...productDetails, quantity })} />
+                <TextInput accessibilityLabel="Unidad" style={[styles.input, { flex: 1 }]} maxLength={30} value={productDetails.unit}
+                  onChangeText={(unit) => onProductDetails({ ...productDetails, unit })} />
+              </View>
+              <Text style={styles.fieldLabel}>Stock mínimo</Text>
+              <TextInput accessibilityLabel="Stock mínimo" style={styles.input} keyboardType="decimal-pad" value={productDetails.minimum}
+                onChangeText={(minimum) => onProductDetails({ ...productDetails, minimum })} />
+              <Text style={styles.fieldLabel}>Ubicación (opcional)</Text>
+              <TextInput accessibilityLabel="Ubicación del producto" style={styles.input} maxLength={120} value={productDetails.location}
+                onChangeText={(location) => onProductDetails({ ...productDetails, location })} />
+              <Text style={styles.fieldLabel}>Categoría</Text>
+              <View style={styles.inventoryCategoryOptions}>
+                {productCategories.map((item) => <Pressable key={item} accessibilityRole="button" accessibilityState={{ selected: productCategory === item }} style={[styles.inventoryCategoryChip, productCategory === item && styles.inventoryCategoryChipActive]} onPress={() => onProductCategory(item)}><Text style={[styles.inventoryCategoryChipText, productCategory === item && styles.inventoryCategoryChipTextActive]}>{item}</Text></Pressable>)}
+              </View>
+              {!!productError && <PanelError message={productError} />}
+            </ScrollView>
           )}
           {(kind === "tasks" || kind === "events") && (
             <>
@@ -5503,18 +6014,9 @@ function CreateResourceModal({
               <Text style={styles.secondaryButtonText}>Cancelar</Text>
             </Pressable>
             <Pressable
-              style={[
-                styles.button,
-                (!title.trim() ||
-                  (kind === "tasks" && !validTaskTime) ||
-                  isSaving) &&
-                  styles.disabledButton,
-              ]}
-              disabled={
-                !title.trim() ||
-                (kind === "tasks" && !validTaskTime) ||
-                isSaving
-              }
+              accessibilityRole="button"
+              style={[styles.button, blocked && styles.disabledButton]}
+              disabled={blocked}
               onPress={onSave}
             >
               <Text style={styles.buttonText}>
@@ -6085,6 +6587,8 @@ function HomeApp({ onLogout }: { onLogout: () => void }) {
   const [title, setTitle] = useState("");
   const [taskSuggestion, setTaskSuggestion] = useState("");
   const [scheduledTime, setScheduledTime] = useState("18:00");
+  const [productCategory, setProductCategory] = useState<string>(productCategories[0]);
+  const [productDetails, setProductDetails] = useState(initialProductDetails);
   const [assignee, setAssignee] = useState<string>();
   const [taskBoardId, setTaskBoardId] = useState<string>();
   const [reminderMinutes, setReminderMinutes] = useState("none");
@@ -6214,10 +6718,12 @@ function HomeApp({ onLogout }: { onLogout: () => void }) {
         events: { title, startsAt: scheduled.toISOString() },
         meals: { title, mealType: "Cena", plannedFor: scheduledDate },
         products: {
-          name: title,
-          quantity: 1,
-          unit: "unidad",
-          minimumQuantity: 1,
+          name: title.trim(),
+          quantity: inventoryNumber(productDetails.quantity),
+          unit: productDetails.unit.trim(),
+          minimumQuantity: inventoryNumber(productDetails.minimum),
+          location: productDetails.location.trim() || null,
+          category: productCategory,
         },
         "shopping-lists": { name: title },
       };
@@ -6265,6 +6771,8 @@ function HomeApp({ onLogout }: { onLogout: () => void }) {
       setTitle("");
       setTaskSuggestion("");
       setScheduledTime("18:00");
+      setProductCategory(productCategories[0]);
+      setProductDetails(initialProductDetails);
       setAssignee(undefined);
       setTaskBoardId(undefined);
       setReminderMinutes("none");
@@ -6278,7 +6786,9 @@ function HomeApp({ onLogout }: { onLogout: () => void }) {
       if (tab === "products")
         qc.invalidateQueries({ queryKey: ["alerts", home?.id] });
     },
-    onError: (error) => Alert.alert("No se pudo crear", error.message),
+    onError: (error) => {
+      if (tab !== "products") Alert.alert("No se pudo crear", error.message);
+    },
   });
   if (homes.isLoading || !homeSelectionReady)
     return <ActivityIndicator style={{ flex: 1 }} />;
@@ -6361,7 +6871,7 @@ function HomeApp({ onLogout }: { onLogout: () => void }) {
   if (showAlerts)
     return (
       <SafeAreaView style={[styles.page, wideLayout && styles.pageWide]}>
-        <AlertsPanel homeId={home.id} onClose={() => setShowAlerts(false)} />
+        <AlertsPanel homeId={home.id} onClose={() => setShowAlerts(false)} onInventory={() => { setTab("products"); setShowAlerts(false); }} />
       </SafeAreaView>
     );
   if (showReminders)
@@ -6651,6 +7161,8 @@ function HomeApp({ onLogout }: { onLogout: () => void }) {
           products={items.data ?? []}
           homeId={home.id}
           isLoading={items.isLoading}
+          loadFailed={items.isError}
+          onReload={() => void items.refetch()}
         />
       ) : tab === "shopping-lists" ? (
         <ShoppingBoard
@@ -6735,6 +7247,9 @@ function HomeApp({ onLogout }: { onLogout: () => void }) {
         assignee={assignee}
         taskBoardId={taskBoardId}
         reminderMinutes={reminderMinutes}
+        productCategory={productCategory}
+        productDetails={productDetails}
+        productError={tab === "products" && add.error ? messageFrom(add.error) : undefined}
         members={members.data ?? []}
         taskBoards={taskBoards.data ?? []}
         isSaving={add.isPending}
@@ -6745,11 +7260,16 @@ function HomeApp({ onLogout }: { onLogout: () => void }) {
         onAssignee={setAssignee}
         onTaskBoard={setTaskBoardId}
         onReminder={setReminderMinutes}
+        onProductCategory={setProductCategory}
+        onProductDetails={setProductDetails}
         onClose={() => {
           setCreateOpen(false);
           setTitle("");
           setTaskSuggestion("");
           setScheduledTime("18:00");
+          setProductCategory(productCategories[0]);
+          setProductDetails(initialProductDetails);
+          add.reset();
           setTaskBoardId(undefined);
         }}
         onSave={() => add.mutate()}
@@ -7230,24 +7750,31 @@ const styles = StyleSheet.create({
   },
   agendaViewButtonText: { color: "#7A687D", fontWeight: "700" },
   agendaViewButtonTextActive: { color: "#624B69", fontWeight: "900" },
-  mealPlannerScroll: { gap: 4, paddingBottom: 40 },
-  mealSectionSelector: {
+  mealPlannerScroll: { gap: 14, paddingBottom: 40 },
+  mealOverviewHeader: {
     flexDirection: "row",
-    gap: 8,
-    padding: 5,
-    borderRadius: 18,
-    backgroundColor: "#EFE6F0",
-    marginBottom: 16,
+    alignItems: "center",
+    gap: 16,
+    padding: 20,
+    borderRadius: 22,
+    backgroundColor: "#F4E7F4",
+    borderWidth: 1,
+    borderColor: "#E7D7E8",
   },
-  mealSectionButton: { flex: 1, minHeight: 44, alignItems: "center", justifyContent: "center", borderRadius: 14 },
-  mealSectionButtonActive: { backgroundColor: "#FFFDFE" },
-  mealSectionButtonText: { color: "#806F83", fontWeight: "800" },
-  mealSectionButtonTextActive: { color: "#604668", fontWeight: "900" },
+  mealOverviewTitle: { color: "#49384F", fontSize: 25, fontWeight: "900" },
+  mealOverviewSubtitle: { color: "#806F83", fontSize: 13, fontWeight: "700", marginTop: 4 },
+  mealOverviewMark: { width: 52, height: 52, alignItems: "center", justifyContent: "center", borderRadius: 18, backgroundColor: "#FFF9FC" },
+  mealOverviewMarkText: { color: "#8665A7", fontSize: 24, fontWeight: "900" },
+  mealModeSelector: { flexDirection: "row", gap: 6, padding: 5, borderRadius: 17, backgroundColor: "#EFE7F0" },
+  mealModeButton: { flex: 1, minHeight: 44, alignItems: "center", justifyContent: "center", borderRadius: 13 },
+  mealModeButtonActive: { backgroundColor: "#FFFDFE", borderWidth: 1, borderColor: "#E4D7E6" },
+  mealModeButtonText: { color: "#806F83", fontWeight: "800" },
+  mealModeButtonTextActive: { color: "#604668", fontWeight: "900" },
   mealPeriodHeader: {
     flexDirection: "row",
     alignItems: "center",
     gap: 14,
-    marginBottom: 18,
+    marginVertical: 2,
   },
   mealPeriodTitle: {
     color: "#49384F",
@@ -7262,18 +7789,16 @@ const styles = StyleSheet.create({
     textAlign: "center",
     marginTop: 4,
   },
-  mealDailyGrid: {
-    flexDirection: "row",
-    flexWrap: "wrap",
-    gap: 12,
-  },
+  mealDailyGrid: { gap: 10 },
   mealWeekGrid: { gap: 12, paddingBottom: 8, paddingRight: 4 },
+  weekShoppingToolbar: { alignItems: "flex-start", gap: 8 },
+  weekShoppingNotice: { color: "#65596A", lineHeight: 20 },
   mealDayColumn: {
-    width: 220,
+    width: 238,
     gap: 9,
     borderRadius: 22,
     padding: 12,
-    backgroundColor: "#F8F1F7",
+    backgroundColor: "#FAF6FA",
     borderWidth: 1,
     borderColor: "#EADFEB",
   },
@@ -7297,34 +7822,43 @@ const styles = StyleSheet.create({
   },
   mealSlotCard: {
     width: "100%",
-    minHeight: 116,
-    borderRadius: 20,
-    padding: 16,
+    minHeight: 94,
+    borderRadius: 17,
+    padding: 14,
     borderWidth: 1,
-    borderColor: "rgba(111, 78, 115, .10)",
+    borderLeftWidth: 5,
+    borderColor: "#EAE0EB",
+    backgroundColor: "#FFFDFE",
     justifyContent: "space-between",
   },
-  mealSlotCardWide: { width: "48.8%", flexGrow: 1 },
-  mealSlotBreakfast: { backgroundColor: "#F8E3ED" },
-  mealSlotLunch: { backgroundColor: "#E7DDF2" },
-  mealSlotSnack: { backgroundColor: "#F8E6D7" },
-  mealSlotDinner: { backgroundColor: "#DDEBE5" },
+  mealSlotCardWeek: { minHeight: 86, padding: 11, borderLeftWidth: 3 },
+  mealSlotBreakfast: { borderLeftColor: "#E9AFC8" },
+  mealSlotLunch: { borderLeftColor: "#BDA8DB" },
+  mealSlotSnack: { borderLeftColor: "#E9BC91" },
+  mealSlotDinner: { borderLeftColor: "#9FC9B8" },
   mealSlotHeader: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
     gap: 8,
   },
-  mealSlotLabel: { color: "#654E6B", fontSize: 13, fontWeight: "900" },
+  mealSlotIdentity: { flexDirection: "row", alignItems: "center", gap: 9 },
+  mealSlotIcon: { width: 34, height: 34, alignItems: "center", justifyContent: "center", borderRadius: 12 },
+  mealSlotIconBreakfast: { backgroundColor: "#F9E3EC" },
+  mealSlotIconLunch: { backgroundColor: "#EBE2F4" },
+  mealSlotIconSnack: { backgroundColor: "#FAE9D9" },
+  mealSlotIconDinner: { backgroundColor: "#E2F0EA" },
+  mealSlotIconText: { color: "#705677", fontSize: 16, fontWeight: "900" },
+  mealSlotLabel: { color: "#59445F", fontSize: 15, fontWeight: "900" },
   mealSlotAction: { color: "#8665A7", fontSize: 12, fontWeight: "800" },
   mealSlotTitle: {
     color: "#49384F",
     fontSize: 17,
     fontWeight: "800",
     lineHeight: 23,
-    marginTop: 12,
+    marginTop: 6,
   },
-  mealSlotPlaceholder: { color: "#907F91", fontWeight: "600" },
+  mealSlotPlaceholder: { color: "#9A8B9C", fontSize: 13, marginTop: 10, marginLeft: 43 },
   mealDishRow: {
     minHeight: 58,
     flexDirection: "row",
@@ -7350,7 +7884,8 @@ const styles = StyleSheet.create({
     backgroundColor: "#A3523F",
   },
   recipeBook: { gap: 18 },
-  recipeBookHeader: { flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 14 },
+  recipeBookHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 14 },
+  recipeBookHint: { flex: 1, minWidth: 220, color: "#817284", lineHeight: 20 },
   recipeBookTitle: { color: "#49384F", fontSize: 24, fontWeight: "900" },
   recipeBookSubtitle: { color: "#817284", lineHeight: 20, marginTop: 4, maxWidth: 620 },
   recipeGrid: { flexDirection: "row", flexWrap: "wrap", gap: 12 },
@@ -7369,6 +7904,8 @@ const styles = StyleSheet.create({
   recipeCardArrow: { color: "#9A6FA6", fontSize: 26 },
   recipeCardMeta: { color: "#8665A7", fontWeight: "800", marginTop: 12 },
   recipeIngredientPreview: { color: "#7D6E82", lineHeight: 20, marginTop: 12 },
+  recipeShoppingButton: { minHeight: 42, justifyContent: "center", alignItems: "center", marginTop: 14, paddingHorizontal: 12, borderRadius: 13, backgroundColor: "#EDE2F4" },
+  recipeShoppingButtonText: { color: "#76518D", fontWeight: "900", fontSize: 13 },
   recipeEmpty: { alignItems: "center", padding: 36, borderRadius: 22, backgroundColor: "#F8F1F7" },
   recipePicker: { gap: 8, paddingVertical: 4, paddingRight: 8 },
   recipePickerChip: { minHeight: 42, justifyContent: "center", paddingHorizontal: 13, borderRadius: 14, backgroundColor: "#F1EAF2", borderWidth: 1, borderColor: "transparent" },
@@ -7987,6 +8524,25 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 12,
   },
+  inventoryContent: { gap: 20, paddingBottom: 40 },
+  inventoryDeleteAction: { alignSelf: "flex-start", marginTop: 10 },
+  productCreationFields: { flexGrow: 0, maxHeight: 340 },
+  inventoryOverview: { flexDirection: "row", alignItems: "center", gap: 14, padding: 20, borderRadius: 22, backgroundColor: "#EEE3F5", borderWidth: 1, borderColor: "#DECBE8" },
+  inventoryOverviewTitle: { color: "#49384F", fontSize: 23, fontWeight: "900", marginTop: 2 },
+  inventoryOverviewText: { color: "#7D6E82", fontWeight: "700", marginTop: 5 },
+  inventorySection: { gap: 10 },
+  inventorySectionHeader: { flexDirection: "row", alignItems: "center", gap: 9, paddingHorizontal: 3 },
+  inventorySectionTitle: { color: "#59445F", fontSize: 18, fontWeight: "900" },
+  inventorySectionCount: { minWidth: 28, textAlign: "center", color: "#76518D", fontWeight: "900", paddingVertical: 4, paddingHorizontal: 8, borderRadius: 12, backgroundColor: "#EADBF3" },
+  inventoryGrid: { flexDirection: "row", flexWrap: "wrap", gap: 12 },
+  inventoryCard: { width: "100%", padding: 16, borderRadius: 18, backgroundColor: "#FFFDFE", borderWidth: 1, borderColor: "#EADFEB" },
+  inventoryCardWide: { width: "48%", flexGrow: 1 },
+  inventoryCategoryChips: { gap: 8, paddingVertical: 4, paddingRight: 8 },
+  inventoryCategoryOptions: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
+  inventoryCategoryChip: { minHeight: 42, justifyContent: "center", paddingHorizontal: 13, borderRadius: 14, backgroundColor: "#F3ECF4", borderWidth: 1, borderColor: "transparent" },
+  inventoryCategoryChipActive: { backgroundColor: "#E3D1EB", borderColor: "#B895C6" },
+  inventoryCategoryChipText: { color: "#766779", fontWeight: "700" },
+  inventoryCategoryChipTextActive: { color: "#604668", fontWeight: "900" },
   stockBadge: {
     minWidth: 68,
     alignItems: "center",
@@ -8236,6 +8792,20 @@ const styles = StyleSheet.create({
   },
   receiveButtonText: { color: "#FFF", fontWeight: "800" },
   budgetContent: { gap: 14, paddingBottom: 48 },
+  panelContent: { gap: 12, paddingBottom: 40 },
+  panelToolbar: { gap: 10, backgroundColor: "#FFFDFE", padding: 12, borderWidth: 1, borderColor: "#EDE2EF", borderRadius: 16 },
+  panelFilters: { flexDirection: "row", flexWrap: "wrap", gap: 6 },
+  panelFilter: { minHeight: 44, justifyContent: "center", borderRadius: 12, borderWidth: 1, borderColor: "#ECE2EE", backgroundColor: "#F8F3F8", paddingHorizontal: 10 },
+  panelFilterActive: { backgroundColor: "#EADCF1", borderColor: "#CDB2D7" },
+  panelFilterText: { color: "#574160", fontWeight: "700" },
+  panelMeta: { color: "#6F6374", lineHeight: 20, marginTop: 4 },
+  panelPriority: { alignSelf: "flex-start", backgroundColor: "#F9E6EC", borderRadius: 10, color: "#873B59", fontWeight: "700", paddingHorizontal: 10, paddingVertical: 5, marginTop: 8 },
+  panelError: { alignItems: "flex-start", gap: 8, padding: 12, borderRadius: 12, backgroundColor: "#F9E8ED" },
+  panelErrorText: { color: "#873B59", lineHeight: 20 },
+  panelActionRow: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8, marginBottom: 10 },
+  panelEditor: { gap: 8, paddingBottom: 12 },
+  panelChoiceList: { maxHeight: 160, borderRadius: 12, borderWidth: 1, borderColor: "#EDE2EF" },
+  panelChoice: { minHeight: 44, justifyContent: "center", paddingHorizontal: 12, borderBottomWidth: 1, borderColor: "#EDE2EF" },
   budgetMonthNavigation: {
     flexDirection: "row",
     alignItems: "center",
@@ -8309,21 +8879,18 @@ const styles = StyleSheet.create({
   budgetCategoryRow: {
     flexDirection: "row",
     alignItems: "center",
+    gap: 12,
     paddingVertical: 11,
     borderBottomWidth: 1,
     borderBottomColor: "#EFE7EF",
   },
   budgetCategoryTotal: { color: "#755B78", fontWeight: "900", fontSize: 16 },
-  budgetGroup: { marginTop: 14 },
-  budgetGroupTitle: {
-    color: "#8B648E",
-    fontWeight: "900",
-    fontSize: 13,
-    textTransform: "uppercase",
-    marginBottom: 3,
-  },
+  budgetCategoryTrack: { height: 4, borderRadius: 2, backgroundColor: "#F1E8F2", overflow: "hidden", marginTop: 6 },
+  budgetCategoryFill: { height: "100%", backgroundColor: "#A887BB", borderRadius: 2 },
+  budgetEntryActions: { flexDirection: "row", gap: 4, justifyContent: "flex-end", alignItems: "center" },
   budgetEntryRow: {
     flexDirection: "row",
+    flexWrap: "wrap",
     alignItems: "center",
     gap: 8,
     paddingVertical: 11,
@@ -8551,7 +9118,7 @@ const styles = StyleSheet.create({
     borderRadius: 14,
     alignItems: "center",
     backgroundColor: "#DDEBE3",
-    marginBottom: 12,
+    marginBottom: 0,
   },
   scanButtonText: { fontWeight: "800", color: "#24583F" },
   manualBarcode: {

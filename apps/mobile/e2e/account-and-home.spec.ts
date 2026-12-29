@@ -33,4 +33,17 @@ test("una persona crea su cuenta y hogar y puede volver a entrar", async ({
   await page.getByRole("button", { name: "Entrar" }).click();
 
   await expect(page.getByRole("heading", { name: homeName })).toBeVisible();
+
+  await page.getByRole("tab", { name: "Inventario", exact: true }).click();
+  await page.getByRole("button", { name: "Añadir producto", exact: true }).click();
+  await page.getByRole("textbox", { name: "Nombre del producto", exact: true }).fill("Harina E2E");
+  await page.getByRole("textbox", { name: "Cantidad inicial", exact: true }).fill("1,5");
+  await page.getByRole("button", { name: "Crear", exact: true }).click();
+  await page.getByRole("button", { name: "Retirar stock de Harina E2E" }).click();
+  await page.getByRole("textbox", { name: "Cantidad del ajuste" }).fill("0,5");
+  await page.getByRole("button", { name: "Guardar ajuste" }).click();
+  await expect(page.getByText("Stock actualizado.", { exact: true })).toBeVisible();
+  page.once("dialog", (dialog) => dialog.accept());
+  await page.getByRole("button", { name: "Borrar Harina E2E", exact: true }).click();
+  await expect(page.getByText("Inventario vacío", { exact: true })).toBeVisible();
 });
