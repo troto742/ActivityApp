@@ -4,6 +4,8 @@ test.use({ timezoneId: "Europe/Madrid" });
 
 test("una persona crea su cuenta y hogar y puede volver a entrar", async ({
   page,
+  browser,
+  baseURL,
 }) => {
   test.setTimeout(60_000);
   const suffix = `${Date.now()}-${Math.random().toString(16).slice(2)}`;
@@ -20,12 +22,7 @@ test("una persona crea su cuenta y hogar y puede volver a entrar", async ({
 
   await expect(page.getByRole("heading", { name: "Crea tu hogar" })).toBeVisible();
   await page.getByLabel("Nombre del hogar").fill(homeName);
-  const creatingHome = page.waitForResponse((response) =>
-    response.request().method() === "POST" && response.url().endsWith("/api/homes"));
   await page.getByRole("button", { name: "Crear hogar", exact: true }).click();
-  const homeResponse = await creatingHome;
-  const { id: homeId } = await homeResponse.json();
-  const api = new URL(homeResponse.url()).origin;
 
   await page.setViewportSize({ width: 360, height: 640 });
   await expect(page.getByRole("heading", { name: homeName })).toBeVisible();
@@ -47,10 +44,7 @@ test("una persona crea su cuenta y hogar y puede volver a entrar", async ({
   ).toBeVisible();
   await page.getByLabel("Correo electrónico", { exact: true }).fill(email);
   await page.getByLabel("Contraseña", { exact: true }).fill(password);
-  const signingIn = page.waitForResponse((response) =>
-    response.request().method() === "POST" && response.url().endsWith("/api/auth/login"));
   await page.getByRole("button", { name: "Entrar" }).click();
-  const { accessToken } = await (await signingIn).json();
 
   await expect(page.getByRole("heading", { name: homeName })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Hoy", exact: true })).toBeVisible();
@@ -75,22 +69,46 @@ test("una persona crea su cuenta y hogar y puede volver a entrar", async ({
   await expect(page.getByRole("button", { name: "Completar Sacar la basura" })).toHaveCount(0);
 
   const secondEmail = `routines-${suffix}@example.com`;
-  const registerSecond = await page.request.post(`${api}/api/auth/register`, {
-    data: { name: "Persona Turnos", email: secondEmail, password },
-  });
-  expect(registerSecond.ok()).toBe(true);
-  const invitation = await page.request.post(`${api}/api/homes/${homeId}/invitations`, {
-    headers: { Authorization: `Bearer ${accessToken}` }, data: { email: secondEmail },
-  });
-  expect(invitation.ok()).toBe(true);
-  const { token } = await invitation.json();
-  const secondLogin = await page.request.post(`${api}/api/auth/login`, { data: { email: secondEmail, password } });
-  expect(secondLogin.ok()).toBe(true);
-  const secondSession = await secondLogin.json();
-  const accepted = await page.request.post(`${api}/api/invitations/${token}/accept`, {
-    headers: { Authorization: `Bearer ${secondSession.accessToken}` },
-  });
-  expect(accepted.ok()).toBe(true);
+  await shortcuts.click();
+  await page.getByRole("button", { name: "Abrir miembros y roles" }).click();
+  const inviteEmail = page.getByLabel("Correo de la persona invitada");
+  await inviteEmail.fill("correo-incorrecto");
+  await page.getByRole("button", { name: "Crear invitación" }).click();
+  await expect(page.getByText("El correo electrónico no es válido.")).toBeVisible();
+  await inviteEmail.fill(secondEmail);
+  await page.getByRole("button", { name: "Crear invitación" }).click();
+  const inviteLink = page.getByLabel("Enlace de invitación creado");
+  await expect(inviteLink).toBeVisible();
+  const url = await inviteLink.innerText();
+  expect(new URL(url).origin).toBe(new URL(baseURL!).origin);
+  expect(new URL(url).hash).toMatch(/^#invite\?token=/);
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.getByRole("button", { name: "Copiar enlace" }).click();
+  await expect(page.getByText("Enlace copiado.")).toBeVisible();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(url);
+
+  const guest = await browser.newPage();
+  try {
+    await guest.goto(url);
+    await expect(guest.getByText(/Usa el correo al que enviaron la invitación/)).toBeVisible();
+    await guest.getByRole("button", { name: "Crear una cuenta" }).click();
+    await guest.getByLabel("Nombre", { exact: true }).fill("Persona Turnos");
+    await guest.getByLabel("Correo electrónico", { exact: true }).fill(secondEmail);
+    await guest.getByLabel("Contraseña", { exact: true }).fill(password);
+    await guest.getByRole("button", { name: "Crear cuenta" }).click();
+    await expect(guest.getByRole("heading", { name: "Unirse a un hogar" })).toBeVisible();
+    const tokenField = guest.getByLabel("Token de invitación");
+    await expect(tokenField).toHaveValue(new URLSearchParams(new URL(url).hash.split("?")[1]).get("token")!);
+    await tokenField.fill("codigo-no-valido");
+    await guest.getByRole("button", { name: "Aceptar invitación" }).click();
+    await expect(guest.getByText(/La invitación ha caducado/)).toBeVisible();
+    await tokenField.fill(url);
+    await guest.getByRole("button", { name: "Aceptar invitación" }).click();
+    await expect(guest.getByRole("heading", { name: homeName })).toBeVisible();
+    expect(new URL(guest.url()).hash).toBe("");
+  } finally {
+    await guest.close();
+  }
   await page.reload();
   await page.getByRole("button", { name: "Nueva tarea o rutina" }).click();
   await page.getByRole("button", { name: "Seleccionar una tarea habitual" }).click();

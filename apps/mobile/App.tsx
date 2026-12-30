@@ -73,6 +73,7 @@ import { PlanRecipeDialog, type RecipePlan } from "./PlanRecipeDialog";
 import { ReceiptReviewDialog } from "./ReceiptReviewDialog";
 import { RoutineRotationFields } from "./RoutineRotationFields";
 import {
+  buildWebInvitationLink,
   getInvitationToken,
   getPasswordResetToken,
 } from "./invitationLink";
@@ -493,6 +494,7 @@ function Login({ onDone }: { onDone: () => void }) {
     resetToken.trim().length > 0 &&
     resetPassword.length >= 10 &&
     resetPassword === repeatResetPassword;
+  const hasWebInvitation = Platform.OS === "web" && !!getInvitationToken(globalThis.location.href);
   return (
     <SafeAreaView style={styles.authPage}>
       <View style={styles.authGlowTop} />
@@ -531,6 +533,11 @@ function Login({ onDone }: { onDone: () => void }) {
           <Text style={styles.authCardTitle}>
             {register ? "Crea tu cuenta" : "Entra en tu hogar"}
           </Text>
+          {hasWebInvitation && (
+            <Text style={styles.muted}>
+              Usa el correo al que enviaron la invitación. Podrás aceptarla al entrar.
+            </Text>
+          )}
           <Text style={styles.authCardSubtitle}>
             {register
               ? "Empieza a organizar la casa en unos segundos."
@@ -6935,6 +6942,18 @@ function MembersPanel({
   const [inviteEmail, setInviteEmail] = useState("");
   const [createdInvitation, setCreatedInvitation] =
     useState<HomeInvitation>();
+  const [copyStatus, setCopyStatus] = useState("");
+  const invitationUrl = createdInvitation && (Platform.OS === "web"
+    ? buildWebInvitationLink(globalThis.location.origin, createdInvitation.token)
+    : createdInvitation.inviteUrl);
+  const copyInvitation = async (url: string) => {
+    try {
+      await globalThis.navigator.clipboard.writeText(url);
+      setCopyStatus("Enlace copiado.");
+    } catch {
+      setCopyStatus("Selecciona el enlace y cópialo con el teclado.");
+    }
+  };
   const invitation = useMutation({
     mutationFn: () =>
       request(`/api/homes/${home.id}/invitations`, {
@@ -6944,9 +6963,8 @@ function MembersPanel({
     onSuccess: (result: HomeInvitation) => {
       setCreatedInvitation(result);
       setInviteEmail("");
+      setCopyStatus("");
     },
-    onError: (error) =>
-      Alert.alert("No se pudo crear la invitación", messageFrom(error)),
   });
   const roleUpdate = useMutation({
     mutationFn: ({ memberId, role }: { memberId: string; role: string }) =>
@@ -7003,8 +7021,8 @@ function MembersPanel({
         <View style={styles.card}>
           <Text style={styles.cardTitle}>Invitar a una persona</Text>
           <Text style={styles.muted}>
-            El enlace caduca en siete días y solo funciona para el correo
-            indicado.
+            Envía el enlace a la persona invitada. Caduca en siete días y solo
+            funciona con el correo indicado.
           </Text>
           <TextInput
             style={styles.input}
@@ -7021,9 +7039,13 @@ function MembersPanel({
             disabled={!inviteEmail.trim()}
             style={styles.button}
             textStyle={styles.buttonText}
-            onPress={() => invitation.mutate()}
+            onPress={() => {
+              setCreatedInvitation(undefined);
+              invitation.mutate();
+            }}
           />
-          {createdInvitation && (
+          {invitation.error && <PanelError message={invitationErrorMessage(invitation.error)} />}
+          {invitationUrl && createdInvitation && (
             <View style={styles.invitationResult}>
               <Text style={styles.fieldLabel}>Enlace de invitación</Text>
               <Text
@@ -7031,24 +7053,38 @@ function MembersPanel({
                 accessibilityLabel="Enlace de invitación creado"
                 style={styles.invitationLink}
               >
-                {createdInvitation.inviteUrl}
+                {invitationUrl}
               </Text>
-              <AccessibleButton
-                label="Compartir invitación"
-                style={styles.secondaryButton}
-                textStyle={styles.secondaryButtonText}
-                onPress={() =>
-                  void Share.share({
-                    title: "Invitación a Home Manager",
-                    message: `Te han invitado a un hogar en Home Manager: ${createdInvitation.inviteUrl}`,
-                  }).catch(() =>
-                    Alert.alert(
-                      "No se pudo compartir",
-                      "Mantén pulsado el enlace para copiarlo.",
-                    ),
-                  )
-                }
-              />
+              {Platform.OS === "web" ? (
+                <>
+                  <AccessibleButton
+                    label="Copiar enlace"
+                    style={styles.secondaryButton}
+                    textStyle={styles.secondaryButtonText}
+                    onPress={() => void copyInvitation(invitationUrl)}
+                  />
+                  {copyStatus && <Text style={styles.muted} accessibilityLiveRegion="polite">{copyStatus}</Text>}
+                  <Text style={styles.muted}>Código para introducir en la app</Text>
+                  <Text selectable style={styles.invitationLink}>{createdInvitation.token}</Text>
+                </>
+              ) : (
+                <AccessibleButton
+                  label="Compartir invitación"
+                  style={styles.secondaryButton}
+                  textStyle={styles.secondaryButtonText}
+                  onPress={() =>
+                    void Share.share({
+                      title: "Invitación a Home Manager",
+                      message: `Te han invitado a un hogar en Home Manager: ${invitationUrl}`,
+                    }).catch(() =>
+                      Alert.alert(
+                        "No se pudo compartir",
+                        "Mantén pulsado el enlace para copiarlo.",
+                      ),
+                    )
+                  }
+                />
+              )}
             </View>
           )}
         </View>
@@ -7132,10 +7168,23 @@ function MembersPanel({
   );
 }
 
+function invitationErrorMessage(error: unknown, accepting = false) {
+  const message = messageFrom(error);
+  if (accepting && message === "Error 403") return "La invitación pertenece a otro correo. Entra con la cuenta invitada.";
+  if (accepting && message === "Error 404") return "La invitación ha caducado, ya se usó o el código no es válido.";
+  const fallback = accepting ? "No se pudo aceptar la invitación." : "No se pudo crear la invitación.";
+  try {
+    return (JSON.parse(message) as { message?: string } | null)?.message ?? fallback;
+  } catch {
+    return fallback;
+  }
+}
+
 function JoinInvitationModal({
   visible,
   token,
   isJoining,
+  error,
   onToken,
   onClose,
   onJoin,
@@ -7143,6 +7192,7 @@ function JoinInvitationModal({
   visible: boolean;
   token: string;
   isJoining: boolean;
+  error?: string;
   onToken: (value: string) => void;
   onClose: () => void;
   onJoin: () => void;
@@ -7170,16 +7220,18 @@ function JoinInvitationModal({
             </Pressable>
           </View>
           <Text style={styles.muted}>
-            Abre el enlace recibido o pega aquí su token de invitación.
+            Pega el enlace o el código y acepta con la cuenta del correo invitado.
           </Text>
           <TextInput
             style={styles.input}
             accessibilityLabel="Token de invitación"
-            placeholder="Token"
+            placeholder="Enlace o código"
             autoCapitalize="none"
+            autoCorrect={false}
             value={token}
             onChangeText={onToken}
           />
+          {error && <PanelError message={error} />}
           <AccessibleButton
             label="Aceptar invitación"
             busy={isJoining}
@@ -7265,6 +7317,12 @@ function HomeApp({ onLogout }: { onLogout: () => void }) {
         setJoinInvitationOpen(true);
       }
     };
+    if (Platform.OS === "web") {
+      const readBrowserLink = () => openInvitation(globalThis.location.href);
+      readBrowserLink();
+      globalThis.addEventListener("hashchange", readBrowserLink);
+      return () => globalThis.removeEventListener("hashchange", readBrowserLink);
+    }
     void Linking.getInitialURL().then(openInvitation);
     const subscription = Linking.addEventListener("url", ({ url }) =>
       openInvitation(url),
@@ -7289,20 +7347,25 @@ function HomeApp({ onLogout }: { onLogout: () => void }) {
     },
   });
   const acceptInvitation = useMutation({
-    mutationFn: () =>
-      request(
-        `/api/invitations/${encodeURIComponent(invitationToken.trim())}/accept`,
+    mutationFn: () => {
+      const value = invitationToken.trim();
+      const token = getInvitationToken(value) ?? value;
+      return request(
+        `/api/invitations/${encodeURIComponent(token)}/accept`,
         { method: "POST" },
-      ),
+      );
+    },
     onSuccess: async (result: { homeId: string }) => {
       setActiveHomeId(result.homeId);
       await sessionStorage.set("activeHomeId", result.homeId);
       setInvitationToken("");
       setJoinInvitationOpen(false);
+      if (Platform.OS === "web" && getInvitationToken(globalThis.location.href)) {
+        const { pathname, search } = globalThis.location;
+        globalThis.history.replaceState(globalThis.history.state, "", pathname + search);
+      }
       await qc.invalidateQueries({ queryKey: ["homes"] });
     },
-    onError: (error) =>
-      Alert.alert("No se pudo aceptar la invitación", messageFrom(error)),
   });
   const selectHome = (homeId: string) => {
     setActiveHomeId(homeId);
@@ -7500,6 +7563,23 @@ function HomeApp({ onLogout }: { onLogout: () => void }) {
       if (tab !== "products") Alert.alert("No se pudo crear", error.message);
     },
   });
+  const invitationModal = <JoinInvitationModal
+    visible={joinInvitationOpen}
+    token={invitationToken}
+    isJoining={acceptInvitation.isPending}
+    error={acceptInvitation.error ? invitationErrorMessage(acceptInvitation.error, true) : undefined}
+    onToken={(value) => {
+      if (acceptInvitation.isPending) return;
+      setInvitationToken(value);
+      if (acceptInvitation.error) acceptInvitation.reset();
+    }}
+    onClose={() => {
+      if (acceptInvitation.isPending) return;
+      setJoinInvitationOpen(false);
+      acceptInvitation.reset();
+    }}
+    onJoin={() => acceptInvitation.mutate()}
+  />;
   if (homes.isLoading || !homeSelectionReady)
     return <ActivityIndicator style={{ flex: 1 }} />;
   if (showSettings)
@@ -7547,14 +7627,7 @@ function HomeApp({ onLogout }: { onLogout: () => void }) {
           textStyle={styles.link}
           onPress={() => setShowSettings(true)}
         />
-        <JoinInvitationModal
-          visible={joinInvitationOpen}
-          token={invitationToken}
-          isJoining={acceptInvitation.isPending}
-          onToken={setInvitationToken}
-          onClose={() => setJoinInvitationOpen(false)}
-          onJoin={() => acceptInvitation.mutate()}
-        />
+        {invitationModal}
       </SafeAreaView>
     );
   if (!home) return <ActivityIndicator style={{ flex: 1 }} />;
@@ -8123,14 +8196,7 @@ function HomeApp({ onLogout }: { onLogout: () => void }) {
           </View>
         </View>
       </Modal>
-      <JoinInvitationModal
-        visible={joinInvitationOpen}
-        token={invitationToken}
-        isJoining={acceptInvitation.isPending}
-        onToken={setInvitationToken}
-        onClose={() => setJoinInvitationOpen(false)}
-        onJoin={() => acceptInvitation.mutate()}
-      />
+      {invitationModal}
     </SafeAreaView>
   );
 }

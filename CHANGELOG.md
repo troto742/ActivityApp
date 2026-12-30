@@ -74,6 +74,8 @@ Este documento recoge los cambios relevantes de Home Manager. Se mantiene siguie
 
 ### Corregido
 
+- En la web, las invitaciones al hogar tienen un enlace que se puede copiar y abrir en el navegador. La invitación se conserva durante el acceso y muestra los errores al intentar aceptarla.
+
 - En Android, las fotos del ticket se adjuntan desde el archivo nativo para que el servidor pueda leerlas.
 
 - Los nombres largos de las listas de compra dejan espacio para pulsar las acciones en Android.

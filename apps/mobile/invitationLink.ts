@@ -5,20 +5,26 @@ function getToken(url: string | null, route: string) {
     "i",
   ).exec(url);
   if (!match) return null;
-  const tokenEntry = match[1]
-    ?.split("&")
-    .map((entry) => entry.split("=", 2))
-    .find(([key]) => decodeURIComponent(key) === "token");
-  if (!tokenEntry?.[1]) return null;
+  return readToken(match[1]);
+}
+
+function readToken(query?: string) {
+  const token = query?.split("&").find((entry) => entry.startsWith("token="))?.slice(6);
+  if (!token) return null;
   try {
-    return decodeURIComponent(tokenEntry[1].replace(/\+/g, "%20")) || null;
+    return decodeURIComponent(token.replace(/\+/g, "%20")) || null;
   } catch {
     return null;
   }
 }
 
-export const getInvitationToken = (url: string | null) =>
-  getToken(url, "invite");
+export const buildWebInvitationLink = (origin: string, token: string) =>
+  `${origin}/#invite?token=${encodeURIComponent(token)}`;
+
+export function getInvitationToken(url: string | null) {
+  const webInvitation = url?.match(/^https?:\/\/[^/?#]+\/#invite\?([^#]+)$/i);
+  return webInvitation ? readToken(webInvitation[1]) : getToken(url, "invite");
+}
 
 export const getPasswordResetToken = (url: string | null) =>
   getToken(url, "reset-password");
