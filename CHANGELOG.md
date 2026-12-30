@@ -6,6 +6,28 @@ Este documento recoge los cambios relevantes de Home Manager. Se mantiene siguie
 
 ### Añadido
 
+- Turnos en rutinas diarias, semanales y quincenales. El hogar puede ordenar a los participantes y gestionar la rotación desde Hoy.
+
+- Escaneo de tickets en Compras con foto o archivo JPG/PNG, lectura en el servidor y revisión de productos, cantidades, unidades, importes y total pagado. La confirmación registra la compra recibida y un único gasto.
+
+- Planificación directa desde las sugerencias de recetas. Se puede elegir día, tipo de comida y raciones, y abrir el día elegido al guardar.
+
+- Acción «Se acabó» en Inventario. Confirma la retirada del stock y los lotes y añade el producto a la lista habitual del hogar, salvo que ya esté por comprar o por recibir.
+
+- Los faltantes del menú semanal tienen en cuenta las compras por hacer y las compras por recibir. La revisión desglosa las cantidades por lista y avisa si cambiaron antes de guardar.
+
+- Plantillas del menú semanal por hogar. Conservan los días, los platos, las recetas vinculadas y las raciones para reutilizar la semana completa o una selección de días, tipos de comida y platos.
+
+- Sugerencias de recetas guardadas y del recetario inicial según el inventario, con cantidades que faltan y prioridad para los lotes que caducan en los próximos siete días.
+
+- Registro de platos cocinados desde Hoy, con revisión de las cantidades consumidas, descuento confirmado del inventario y prioridad para los lotes que antes caducan.
+
+- Copia de los platos de una semana de menú a otra, conservando el día, la receta y las raciones planificadas.
+- Raciones por plato y borrador de compra semanal que agrupa ingredientes, descuenta el stock en unidades compatibles y permite quitar artículos o ajustar cantidades antes de guardar.
+
+- Catálogo compartido entre Compras e Inventario con productos cotidianos, botiquín, bebé, menaje, bricolaje y herramientas.
+- Recetario inicial con ideas veganas, vegetarianas, de pescado y de carne, búsqueda por ingrediente y kcal estimadas por ración editables.
+
 - Borradores para repetir listas anteriores y reponer mínimos de inventario. Se pueden excluir artículos, consultar el stock compatible y ajustar cantidades antes de guardar una lista completa.
 - Recetas base de dos raciones con ingredientes, cantidades y preparación para todos los platos sugeridos. Se pueden editar y vincular al menú.
 
@@ -30,6 +52,8 @@ Este documento recoge los cambios relevantes de Home Manager. Se mantiene siguie
 - Selección de recetas al planificar una comida, con vista previa de ingredientes y datos de preparación.
 
 ### Cambiado
+
+- Listas de compra compactas, agrupadas por secciones y con progreso visible, marcado en un toque y edición bajo el menú de cada artículo.
 
 - Compras abre una lista a la vez y separa los artículos pendientes, por recibir y recibidos. Marcar como comprado requiere un toque y el precio se anota aparte.
 - Inventario permite sumar o restar una unidad directamente, abrir el ajuste detallado en «Más» y preparar una compra de reposición.

@@ -28,6 +28,7 @@
         "EXPO_PUBLIC_API_URL": "https://casa.troto.es"
       },
       "android": {
+        "autoIncrement": true,
         "buildType": "apk"
       }
     },

@@ -46,6 +46,7 @@ import {
   SafeAreaView,
 } from "react-native-safe-area-context";
 import { AccessibleButton } from "./AccessibleButton";
+import { CatalogPicker } from "./CatalogPicker";
 import {
   agendaBoardStatuses,
   filterTasksByBoard,
@@ -56,15 +57,21 @@ import { createAuthSessionManager } from "./authSession";
 import { confirmDestructiveAction } from "./confirmation";
 import {
   commonEvents, commonIssues, commonTimes, commonUnits,
-  documentTitles, homeLocations, pantryIngredients, productPresets, shoppingListNames,
+  documentTitles, homeLocations, pantryIngredients, shoppingListNames,
   stockLocations,
 } from "./formPresets";
 import { HomeSwitcher } from "./HomeSwitcher";
-import { findMealTemplate, mealTemplateNames, mealTemplates, type MealTemplate } from "./mealTemplates";
+import { findMealTemplate, mealTemplateNames, mealTemplates, recipeDiets, type MealTemplate, type RecipeDiet } from "./mealTemplates";
 import { TaskCreationFields } from "./TaskCreationFields";
 import { homeDay, routineOptions, TodayPanel, usableHomeTimeZone, type TodayAction } from "./TodayPanel";
 import { QuickChoices } from "./QuickChoices";
 import { ShoppingDraft, type DraftProduct, type DraftRows } from "./ShoppingDraft";
+import { RecipeSuggestionList, type RecipeSuggestion } from "./RecipeSuggestionList";
+import { MealTemplateDialog } from "./MealTemplateDialog";
+import { RunOutDialog } from "./RunOutDialog";
+import { PlanRecipeDialog, type RecipePlan } from "./PlanRecipeDialog";
+import { ReceiptReviewDialog } from "./ReceiptReviewDialog";
+import { RoutineRotationFields } from "./RoutineRotationFields";
 import {
   getInvitationToken,
   getPasswordResetToken,
@@ -72,6 +79,7 @@ import {
 import {
   mealSlots,
   mealWeekDates,
+  mealWeekLabel,
   normalizeMealType,
   shiftMealDate,
   type MealSlotType,
@@ -79,8 +87,9 @@ import {
 import { createOfflineQueue } from "./offlineQueue";
 import {
   hasShoppingItem,
+  findCatalogProduct,
   normalizeShoppingName,
-  shoppingFoodPresets,
+  productCategories,
 } from "./shoppingPresets";
 
 const API =
@@ -335,10 +344,16 @@ function useHomeRealtime(homeId: string | undefined, queryClient: QueryClient) {
       if (changedHomeId.toLowerCase() !== homeId.toLowerCase()) return;
 
       queryClient.invalidateQueries({ queryKey: [resource, homeId] });
+      if (["products", "recipes", "meals", "shopping-lists"].includes(resource))
+        queryClient.invalidateQueries({ queryKey: ["recipe-suggestions", homeId] });
       if (resource === "tasks") {
         queryClient.invalidateQueries({ queryKey: ["agenda-tasks", homeId] });
         queryClient.invalidateQueries({ queryKey: ["reminders", homeId] });
         queryClient.invalidateQueries({ queryKey: ["task-boards", homeId] });
+      }
+      if (resource === "members") {
+        queryClient.invalidateQueries({ queryKey: ["tasks", homeId] });
+        queryClient.invalidateQueries({ queryKey: ["agenda-tasks", homeId] });
       }
       if (resource === "meals") queryClient.invalidateQueries({ queryKey: ["recipes", homeId] });
       if (resource === "task-boards") {
@@ -1522,7 +1537,38 @@ type MealItem = {
   mealType: string;
   plannedFor: string;
   recipeId?: string | null;
+  servings?: number | null;
+  cookedAt?: string | null;
 };
+
+type MenuWeekPreviewRow = DraftProduct & {
+  required: number;
+  available: number;
+  pendingLists?: { name: string; toBuy: number; awaitingReceipt: number }[];
+};
+
+type MenuWeekPreview = {
+  items: MenuWeekPreviewRow[];
+  coveredItems?: MenuWeekPreviewRow[];
+  mealsWithoutIngredients: number;
+  ingredientCount: number;
+};
+
+function menuShoppingNote(row: MenuWeekPreviewRow) {
+  const amount = (quantity: number) => `${quantity.toLocaleString("es-ES", { maximumFractionDigits: 6 })} ${row.unit}`;
+  const lists = (row.pendingLists ?? []).map((list) => {
+    const amounts = [
+      list.toBuy > 0 ? `${amount(list.toBuy)} por comprar` : "",
+      list.awaitingReceipt > 0 ? `${amount(list.awaitingReceipt)} por recibir` : "",
+    ].filter(Boolean);
+    return `«${list.name}»: ${amounts.join(" · ")}`;
+  });
+  return [`Menú: ${amount(row.required)} · En inventario: ${amount(row.available)}`, ...lists].join("\n");
+}
+
+function skippedMenuMeals(count: number) {
+  return count === 1 ? "1 plato sin ingredientes por revisar." : `${count} platos sin ingredientes por revisar.`;
+}
 
 type RecipeIngredientItem = {
   id?: string;
@@ -1538,6 +1584,8 @@ type RecipeItem = {
   description?: string | null;
   servings: number;
   preparationMinutes: number;
+  kilocaloriesPerServing?: number | null;
+  diet?: RecipeDiet | null;
   ingredients: RecipeIngredientItem[];
 };
 
@@ -1548,27 +1596,28 @@ type RecipeIngredientDraft = {
   unit: string;
   productId?: string | null;
 };
-
-const productCategories = [
-  "Alimentación",
-  "Limpieza",
-  "Huerto y jardín",
-  "Mascotas",
-  "Papelería",
-  "Baño e higiene",
-  "Otros",
-] as const;
+function recipeFacts(recipe: Pick<RecipeItem, "servings" | "preparationMinutes" | "kilocaloriesPerServing" | "diet">) {
+  return [
+    `${recipe.servings} raciones`, `${recipe.preparationMinutes} min`,
+    recipe.kilocaloriesPerServing ? `≈ ${recipe.kilocaloriesPerServing} kcal/ración` : undefined,
+    recipe.diet ? recipeDiets[recipe.diet] : undefined,
+  ].filter(Boolean).join(" · ");
+}
 
 function MealPlanner({
   meals,
   recipes,
   homeId,
   isLoading,
+  today,
+  onOpenList,
 }: {
   meals: MealItem[];
   recipes: RecipeItem[];
   homeId: string;
   isLoading: boolean;
+  today: string;
+  onOpenList: (id: string) => void;
 }) {
   const qc = useQueryClient();
   const [view, setView] = useState<"day" | "week">("day");
@@ -1582,18 +1631,39 @@ function MealPlanner({
   const [mealTitle, setMealTitle] = useState("");
   const [selectedRecipeId, setSelectedRecipeId] = useState<string>();
   const [baseRecipe, setBaseRecipe] = useState<MealTemplate>();
+  const [suggestionPlan, setSuggestionPlan] = useState<{ recipe: RecipeItem | MealTemplate; key: string }>();
+  const [planNotice, setPlanNotice] = useState<{ day: string; text: string }>();
+  const [mealServings, setMealServings] = useState("");
   const [shoppingNotice, setShoppingNotice] = useState<{ recipeId: string; text: string }>();
   const [weekShoppingNotice, setWeekShoppingNotice] = useState<{ weekStart: string; text: string }>();
+  const [copyWeek, setCopyWeek] = useState<{ source: string; target: string }>();
+  const [showTemplates, setShowTemplates] = useState(false);
+  const [weekDraft, setWeekDraft] = useState<{ start: string; key: string; preview: MenuWeekPreview }>();
   const [recipeEditor, setRecipeEditor] = useState<RecipeItem | "new">();
   const [recipeName, setRecipeName] = useState("");
   const [recipeDescription, setRecipeDescription] = useState("");
   const [recipeServings, setRecipeServings] = useState("2");
   const [recipeMinutes, setRecipeMinutes] = useState("30");
+  const [recipeCalories, setRecipeCalories] = useState("");
+  const [recipeDiet, setRecipeDiet] = useState<RecipeDiet | "">("");
+  const [recipeFilter, setRecipeFilter] = useState<RecipeDiet | "all">("all");
+  const [recipeBrowse, setRecipeBrowse] = useState<"saved" | "ideas" | "suggestions">();
+  const [recipeSearch, setRecipeSearch] = useState("");
   const [recipeIngredients, setRecipeIngredients] = useState<RecipeIngredientDraft[]>([]);
   const inventory = useQuery<ProductItem[]>({
     queryKey: ["products", homeId],
     queryFn: () => request(`/api/homes/${homeId}/products`),
     enabled: !!recipeEditor,
+  });
+  const suggestions = useQuery<RecipeSuggestion[]>({
+    queryKey: ["recipe-suggestions", homeId],
+    enabled: section === "recipes" && recipeBrowse === "suggestions",
+    queryFn: () => request(`/api/homes/${homeId}/recipes/suggestions`, {
+      method: "POST",
+      body: JSON.stringify({
+        ideas: mealTemplates.map(({ name, servings, ingredients }) => ({ name, servings, ingredients })),
+      }),
+    }),
   });
   const foodStock = (inventory.data ?? []).filter((item) => item.category === "Alimentación");
   const recentPlates = editor ? meals.filter((meal) => normalizeMealType(meal.mealType) === editor.type).reverse() : [];
@@ -1609,19 +1679,30 @@ function MealPlanner({
   };
   const dates = view === "day" ? [anchorDate] : mealWeekDates(anchorDate);
   const refreshMeals = () => qc.invalidateQueries({ queryKey: ["meals", homeId] });
-  const refreshRecipes = () => qc.invalidateQueries({ queryKey: ["recipes", homeId] });
+  const refreshRecipes = () => {
+    void qc.invalidateQueries({ queryKey: ["recipe-suggestions", homeId] });
+    return qc.invalidateQueries({ queryKey: ["recipes", homeId] });
+  };
+  const linkedRecipe = recipes.find((recipe) => recipe.id === selectedRecipeId);
+  const defaultServings = linkedRecipe?.servings ?? baseRecipe?.servings;
+  const hasMealRecipe = !!(selectedRecipeId || baseRecipe);
+  const plannedServings = Number(mealServings);
+  const validMealServings = !hasMealRecipe || !mealServings.trim() ||
+    (Number.isInteger(plannedServings) && plannedServings >= 1 && plannedServings <= 100);
+  const persistMeal = (plan: Omit<RecipePlan, "servings"> & {
+    title: string; recipeId?: string | null; baseRecipe?: MealTemplate; servings?: number; creationKey?: string;
+  }, id?: string) =>
+    queueableRequest(homeId, `/api/homes/${homeId}/meals${id ? `/${id}` : ""}`, {
+      method: id ? "PATCH" : "POST", body: JSON.stringify(plan),
+    });
   const saveMeal = useMutation({
-    mutationFn: () =>
-      queueableRequest(homeId, `/api/homes/${homeId}/meals${editor?.entry ? `/${editor.entry.id}` : ""}`, {
-        method: editor?.entry ? "PATCH" : "POST",
-        body: JSON.stringify({
-          title: mealTitle.trim(),
-          mealType: editor?.type,
-          plannedFor: editor?.date,
-          recipeId: selectedRecipeId ?? null,
-          baseRecipe,
-        }),
-      }),
+    mutationFn: () => {
+      if (!editor) throw new Error("Abre el plato que quieres guardar.");
+      return persistMeal({
+        title: mealTitle.trim(), mealType: editor.type, plannedFor: editor.date, recipeId: selectedRecipeId ?? null,
+        baseRecipe, servings: hasMealRecipe ? plannedServings || defaultServings : undefined,
+      }, editor.entry?.id);
+    },
     onSuccess: () => {
       setEditor(undefined);
       setMealTitle("");
@@ -1632,6 +1713,27 @@ function MealPlanner({
     },
     onError: (error) =>
       Alert.alert("No se pudo guardar la comida", messageFrom(error)),
+  });
+  const saveSuggestedMeal = useMutation({
+    mutationFn: ({ selection, plan }: { selection: NonNullable<typeof suggestionPlan>; plan: RecipePlan }) => {
+      const { recipe, key } = selection;
+      return persistMeal({
+        ...plan, title: recipe.name, creationKey: key,
+        ...("id" in recipe ? { recipeId: recipe.id } : { baseRecipe: recipe }),
+      });
+    },
+    onSuccess: (result, { selection, plan }) => {
+      void refreshMeals();
+      void refreshRecipes();
+      setSuggestionPlan(undefined);
+      setAnchorDate(plan.plannedFor);
+      setView("day");
+      setSection("planner");
+      setPlanNotice({
+        day: plan.plannedFor,
+        text: result?.queued ? "Se añadirá al menú cuando vuelva la conexión." : `«${selection.recipe.name}» se añadió al menú.`,
+      });
+    },
   });
   const removeMeal = useMutation({
     mutationFn: (mealId: string) =>
@@ -1657,14 +1759,16 @@ function MealPlanner({
     setMealTitle(entry?.title ?? "");
     setSelectedRecipeId(entry?.recipeId ?? undefined);
     setBaseRecipe(entry && !entry.recipeId ? findMealTemplate(entry.title) : undefined);
+    setMealServings(entry?.servings?.toString() ?? "");
   };
   const chooseRecipe = (recipe?: RecipeItem) => {
     setBaseRecipe(undefined);
     setSelectedRecipeId(recipe?.id);
+    setMealServings("");
     if (recipe) setMealTitle(recipe.name);
   };
   const emptyIngredient = (): RecipeIngredientDraft => ({
-    key: `${Date.now()}-${Math.random()}`,
+    key: newOperationKey("ingredient"),
     name: "",
     quantity: "1",
     unit: "unidad",
@@ -1675,10 +1779,12 @@ function MealPlanner({
     setRecipeDescription(recipe?.description ?? "");
     setRecipeServings(String(recipe?.servings ?? 2));
     setRecipeMinutes(String(recipe?.preparationMinutes ?? 30));
+    setRecipeCalories(recipe?.kilocaloriesPerServing ? String(recipe.kilocaloriesPerServing) : "");
+    setRecipeDiet(recipe?.diet ?? "");
     setRecipeIngredients(
       recipe?.ingredients.length
         ? recipe.ingredients.map((ingredient) => ({
-            key: ingredient.id ?? `${Date.now()}-${Math.random()}`,
+            key: ingredient.id ?? newOperationKey("ingredient"),
             name: ingredient.name,
             quantity: String(ingredient.quantity),
             unit: ingredient.unit,
@@ -1695,6 +1801,8 @@ function MealPlanner({
     setRecipeDescription(template.description);
     setRecipeServings(String(template.servings));
     setRecipeMinutes(String(template.preparationMinutes));
+    setRecipeCalories(String(template.kilocaloriesPerServing));
+    setRecipeDiet(template.diet);
     setRecipeIngredients(template.ingredients.map((ingredient) => ({
       ...ingredient,
       key: newOperationKey("ingredient"),
@@ -1709,7 +1817,8 @@ function MealPlanner({
   const recipeValid = !!recipeName.trim() && Number.isInteger(Number(recipeServings)) &&
     Number(recipeServings) >= 1 && Number(recipeServings) <= 100 && !!recipeMinutes.trim() &&
     Number.isInteger(Number(recipeMinutes)) && Number(recipeMinutes) >= 0 && Number(recipeMinutes) <= 2880 &&
-    validIngredients.length > 0 && validIngredients.length === recipeIngredients.length;
+    validIngredients.length > 0 && validIngredients.length === recipeIngredients.length &&
+    (!recipeCalories.trim() || (Number.isInteger(Number(recipeCalories)) && Number(recipeCalories) >= 1 && Number(recipeCalories) <= 10000));
   const saveRecipe = useMutation({
     mutationFn: () => {
       const current = recipeEditor === "new" ? undefined : recipeEditor;
@@ -1720,6 +1829,8 @@ function MealPlanner({
           description: recipeDescription.trim() || null,
           servings: Number(recipeServings),
           preparationMinutes: Number(recipeMinutes),
+          kilocaloriesPerServing: recipeCalories.trim() ? Number(recipeCalories) : null,
+          diet: recipeDiet,
           ingredients: validIngredients.map((ingredient) => ({
             name: ingredient.name.trim(),
             quantity: inventoryNumber(ingredient.quantity),
@@ -1755,23 +1866,57 @@ function MealPlanner({
   const shoppingStatus = (recipeId: string) => shoppingNotice?.recipeId === recipeId && (
     <Text accessibilityLiveRegion="polite" style={styles.recipeMealPreviewText}>{shoppingNotice.text}</Text>
   );
-  const addWeekToShopping = useMutation({
-    mutationFn: (weekStart: string) => request(
-      `/api/homes/${homeId}/shopping-lists/from-menu-week?weekStart=${encodeURIComponent(weekStart)}`,
-      { method: "POST" },
+  const copyMealWeek = useMutation({
+    mutationFn: ({ source, target }: { source: string; target: string }): Promise<{ copied: number; alreadyCopied: number }> =>
+      request(`/api/homes/${homeId}/meals/copy-week`, {
+        method: "POST", body: JSON.stringify({ sourceWeek: source, targetWeek: target }),
+      }),
+    onSuccess: (result, { target }) => {
+      void refreshMeals();
+      setAnchorDate(target);
+      setCopyWeek(undefined);
+      const text = result.copied > 0
+        ? (result.copied === 1 ? "Se copió 1 plato." : `Se copiaron ${result.copied} platos.`)
+        : result.alreadyCopied > 0 ? "Los platos de origen ya estaban copiados." : "La semana de origen está vacía.";
+      setWeekShoppingNotice({ weekStart: target, text });
+    },
+  });
+  const previewWeekShopping = useMutation({
+    mutationFn: (weekStart: string): Promise<MenuWeekPreview> => request(
+      `/api/homes/${homeId}/shopping-lists/menu-week-preview?weekStart=${encodeURIComponent(weekStart)}`,
     ),
-    onSuccess: (result: { added: number; updated: number; ingredients: number }, weekStart) => {
-      void qc.invalidateQueries({ queryKey: ["shopping-lists", homeId] });
-      const count = result.added + result.updated;
-      let text = "Ya tienes cubiertos los ingredientes de esta semana.";
-      if (result.ingredients === 0) text = "Esta semana no tiene recetas con ingredientes vinculadas a los platos.";
-      if (count > 0) text = count === 1
-        ? "Se añadió o actualizó 1 ingrediente en «Ingredientes del menú»."
-        : `Se añadieron o actualizaron ${count} ingredientes en «Ingredientes del menú».`;
-      setWeekShoppingNotice({ weekStart, text });
+    onSuccess: (preview, weekStart) => {
+      if (preview.items.length || preview.coveredItems?.length) {
+        saveWeekShopping.reset();
+        setWeekDraft({ start: weekStart, key: newOperationKey("menu-shopping"), preview });
+      } else {
+        setWeekDraft(undefined);
+        const text = preview.ingredientCount
+          ? "El inventario cubre todos los ingredientes vinculados."
+          : "Vincula recetas con ingredientes a los platos de la semana para preparar la compra.";
+        const skipped = preview.mealsWithoutIngredients;
+        setWeekShoppingNotice({ weekStart, text: skipped ? `${text} ${skippedMenuMeals(skipped)}` : text });
+      }
     },
     onError: (error, weekStart) =>
       setWeekShoppingNotice({ weekStart, text: `No se pudo preparar la compra. ${messageFrom(error)}` }),
+  });
+  const saveWeekShopping = useMutation({
+    mutationFn: ({ draft, name, items }: { draft: NonNullable<typeof weekDraft>; name: string; items: DraftRows }): Promise<{ id: string }> => {
+      const expected = new Map(draft.preview.items.map((row) => [row.id, row.quantity]));
+      return request(`/api/homes/${homeId}/shopping-lists/menu-week-draft`, {
+        method: "POST",
+        body: JSON.stringify({
+          weekStart: draft.start, idempotencyKey: draft.key, name,
+          items: items.map((item) => ({ ...item, expectedQuantity: expected.get(item.id) })),
+        }),
+      });
+    },
+    onSuccess: ({ id }) => {
+      setWeekDraft(undefined);
+      void qc.invalidateQueries({ queryKey: ["shopping-lists", homeId] });
+      onOpenList(id);
+    },
   });
   const movePeriod = (direction: -1 | 1) =>
     setAnchorDate((current) =>
@@ -1821,7 +1966,11 @@ function MealPlanner({
           <Pressable key={entry.id} accessibilityRole="button" accessibilityLabel={`Editar ${entry.title}`} style={styles.mealDishRow} onPress={() => openSlot(date, type, entry)}>
             <View style={{ flex: 1 }}>
               <Text style={styles.mealSlotTitle} numberOfLines={2}>{entry.title}</Text>
-              {entry.recipeId ? <Text style={styles.mealDishRecipe}>Con receta · Ver o editar</Text>
+              {entry.cookedAt ? <Text style={styles.mealDishRecipe}>Cocinado</Text>
+                : entry.recipeId ? <Text style={styles.mealDishRecipe}>{(() => {
+                const count = entry.servings ?? recipes.find((recipe) => recipe.id === entry.recipeId)?.servings;
+                return count ? `${count} ${count === 1 ? "ración" : "raciones"}` : "Con receta";
+              })()}</Text>
                 : findMealTemplate(entry.title) ? <Text style={styles.mealDishRecipe}>Receta base disponible</Text> : null}
             </View>
             <Text style={styles.mealDishChevron}>›</Text>
@@ -1830,6 +1979,22 @@ function MealPlanner({
       </View>
     );
   };
+  const browseMode = recipeBrowse ?? (recipes.length ? "saved" : "ideas");
+  const searchRecipe = (recipe: Pick<RecipeItem, "name" | "ingredients" | "diet">) =>
+    (recipeFilter === "all" || recipe.diet === recipeFilter) &&
+    normalizeShoppingName([recipe.name, ...recipe.ingredients.map((ingredient) => ingredient.name)].join(" "))
+      .includes(normalizeShoppingName(recipeSearch));
+  const visibleRecipes = recipes.filter(searchRecipe);
+  const visibleIdeas = mealTemplates.filter(searchRecipe);
+  const recipeById = new Map(visibleRecipes.map((recipe) => [recipe.id, recipe]));
+  const ideaByName = new Map(visibleIdeas.map((recipe) => [recipe.name, recipe]));
+  const recipeForSuggestion = (suggestion: RecipeSuggestion) =>
+    suggestion.recipeId ? recipeById.get(suggestion.recipeId) : ideaByName.get(suggestion.name);
+  const suggestedCards = (suggestions.data ?? []).flatMap((suggestion) => {
+    const recipe = recipeForSuggestion(suggestion);
+    if (!recipe) return [];
+    return [{ ...suggestion, details: recipeFacts(recipe) }];
+  });
   if (isLoading) return <ActivityIndicator />;
   const periodLabel =
     view === "day"
@@ -1838,7 +2003,7 @@ function MealPlanner({
           day: "numeric",
           month: "long",
         })
-      : `${new Date(`${dates[0]}T12:00:00`).toLocaleDateString("es-ES", { day: "numeric", month: "short" })} – ${new Date(`${dates[6]}T12:00:00`).toLocaleDateString("es-ES", { day: "numeric", month: "short" })}`;
+      : mealWeekLabel(dates[0]);
   const plannedDishCount = meals.filter((meal) => dates.includes(meal.plannedFor)).length;
   const selectedMode = section === "recipes" ? "recipes" : view;
   return (
@@ -1862,20 +2027,59 @@ function MealPlanner({
         {section === "recipes" ? (
           <View style={styles.recipeBook}>
             <View style={styles.recipeBookHeader}>
-              <Text style={styles.recipeBookHint}>Guarda tus platos favoritos con ingredientes y preparación.</Text>
+              <Text style={styles.recipeBookTitle} accessibilityRole="header">Recetario</Text>
               <AccessibleButton label="Nueva receta" style={styles.button} textStyle={styles.buttonText} onPress={() => openRecipe()} />
             </View>
-            {recipes.length ? <View style={styles.recipeGrid}>{recipes.map((recipe) => (
+            <PanelFilters label="Origen de las recetas" value={browseMode} onChange={(mode) => { setRecipeBrowse(mode); setRecipeFilter("all"); setRecipeSearch(""); }}
+              options={[["saved", "Mis recetas"], ["ideas", "Ideas para cocinar"], ["suggestions", "Con lo que tienes"]]} />
+            <PanelFilters label="Tipo de receta" value={recipeFilter} onChange={setRecipeFilter}
+              options={[["all", "Todas"], ["Vegan", "Veganas"], ["Vegetarian", "Vegetarianas"], ["Fish", "Pescado"], ["Meat", "Carne"]]} />
+            <TextInput accessibilityLabel="Buscar por receta o ingrediente" placeholder="Buscar por receta o ingrediente…" style={styles.input}
+              value={recipeSearch} onChangeText={setRecipeSearch} />
+            {browseMode === "suggestions" ? (
+              <RecipeSuggestionList cards={suggestedCards} loading={suggestions.isPending} refreshing={suggestions.isFetching}
+                error={suggestions.error ? messageFrom(suggestions.error) : undefined}
+                filtered={recipeFilter !== "all" || !!recipeSearch.trim()} onRefresh={() => void suggestions.refetch()}
+                onOpen={(suggestion) => {
+                  if (suggestion.recipeId) {
+                    const recipe = recipeById.get(suggestion.recipeId);
+                    if (recipe) openRecipe(recipe);
+                  } else {
+                    openRecipe();
+                    loadBaseRecipe(suggestion.name);
+                  }
+                }}
+                onPlan={(suggestion) => {
+                  const recipe = recipeForSuggestion(suggestion);
+                  if (recipe) {
+                    saveSuggestedMeal.reset();
+                    setSuggestionPlan({ recipe, key: newOperationKey("suggested-meal") });
+                  }
+                }} />
+            ) : browseMode === "ideas" ? (
+              <>
+                <Text style={styles.recipeBookHint}>Las kcal son estimadas por ración. Puedes editar ingredientes y cantidades al guardar una idea.</Text>
+                <View style={styles.recipeGrid}>{visibleIdeas.map((recipe) => (
+                  <Pressable key={recipe.name} accessibilityRole="button" accessibilityLabel={`Ver receta base ${recipe.name}`}
+                    style={styles.recipeCard} onPress={() => { openRecipe(); loadBaseRecipe(recipe.name); }}>
+                    <View style={styles.recipeCardTop}><Text style={styles.recipeCardTitle}>{recipe.name}</Text><Text style={styles.recipeCardArrow}>›</Text></View>
+                    <Text style={styles.recipeCardMeta}>{recipeFacts(recipe)}</Text>
+                    <Text style={styles.recipeIngredientPreview} numberOfLines={2}>{recipe.ingredients.map((ingredient) => ingredient.name).join(" · ")}</Text>
+                  </Pressable>
+                ))}</View>
+                {!visibleIdeas.length && <Text style={styles.panelMeta}>No hay recetas base con esos filtros.</Text>}
+              </>
+            ) : visibleRecipes.length ? <View style={styles.recipeGrid}>{visibleRecipes.map((recipe) => (
               <View key={recipe.id} style={styles.recipeCard}>
                 <Pressable accessibilityRole="button" accessibilityLabel={`Abrir receta ${recipe.name}`} onPress={() => openRecipe(recipe)}>
                 <View style={styles.recipeCardTop}><Text style={styles.recipeCardTitle}>{recipe.name}</Text><Text style={styles.recipeCardArrow}>›</Text></View>
-                <Text style={styles.recipeCardMeta}>♙ {recipe.servings} raciones · ◷ {recipe.preparationMinutes} min</Text>
+                <Text style={styles.recipeCardMeta}>{recipeFacts(recipe)}</Text>
                 <Text style={styles.recipeIngredientPreview} numberOfLines={3}>{recipe.ingredients.length ? recipe.ingredients.map((ingredient) => `${ingredient.quantity} ${ingredient.unit} ${ingredient.name}`).join(" · ") : "Sin ingredientes todavía"}</Text>
                 </Pressable>
                 {!!recipe.ingredients.length && <Pressable accessibilityRole="button" accessibilityLabel={`Añadir ingredientes de ${recipe.name} a Compras`} style={styles.recipeShoppingButton} disabled={addRecipeToShopping.isPending} onPress={() => addRecipeToShopping.mutate(recipe.id)}><Text style={styles.recipeShoppingButtonText}>＋ Añadir ingredientes a Compras</Text></Pressable>}
                 {shoppingStatus(recipe.id)}
               </View>
-            ))}</View> : <View style={styles.recipeEmpty}><Text style={styles.emptyTitle}>Empieza tu recetario</Text><Text style={styles.subtitle}>Crea una receta con sus ingredientes y pasos de preparación.</Text></View>}
+            ))}</View> : <View style={styles.recipeEmpty}><Text style={styles.emptyTitle}>{recipes.length ? "No hay recetas con esos filtros" : "Aún no tienes recetas guardadas"}</Text></View>}
           </View>
         ) : <>
         <View style={styles.mealPeriodHeader}>
@@ -1906,18 +2110,39 @@ function MealPlanner({
             <Text style={styles.monthButtonText}>›</Text>
           </Pressable>
         </View>
+        {view === "day" && planNotice?.day === anchorDate &&
+          <Text accessibilityLiveRegion="polite" style={styles.weekShoppingNotice}>{planNotice.text}</Text>}
         {view === "week" && (
           <View style={styles.weekShoppingToolbar}>
+            <View style={styles.weekActionButtons}>
             <AccessibleButton
-              label="Añadir semana a Compras"
-              busy={addWeekToShopping.isPending}
+              label="Plantillas"
+              style={styles.secondaryButton}
+              textStyle={styles.secondaryButtonText}
+              onPress={() => setShowTemplates(true)}
+            />
+            <AccessibleButton
+              label="Copiar semana"
+              disabled={!plannedDishCount || previewWeekShopping.isPending}
+              style={styles.secondaryButton}
+              textStyle={styles.secondaryButtonText}
+              onPress={() => {
+                copyMealWeek.reset();
+                setCopyWeek({ source: dates[0], target: shiftMealDate(dates[0], 7) });
+              }}
+            />
+            <AccessibleButton
+              label="Revisar faltantes"
+              busy={previewWeekShopping.isPending}
+              disabled={!plannedDishCount}
               style={styles.button}
               textStyle={styles.buttonText}
               onPress={() => {
                 setWeekShoppingNotice(undefined);
-                addWeekToShopping.mutate(dates[0]);
+                previewWeekShopping.mutate(dates[0]);
               }}
             />
+            </View>
             {weekShoppingNotice?.weekStart === dates[0] && (
               <Text accessibilityLiveRegion="polite" style={styles.weekShoppingNotice}>{weekShoppingNotice.text}</Text>
             )}
@@ -1963,6 +2188,86 @@ function MealPlanner({
         )}
         </>}
       </ScrollView>
+      {suggestionPlan && <PlanRecipeDialog key={suggestionPlan.key} name={suggestionPlan.recipe.name} today={today}
+        initialServings={suggestionPlan.recipe.servings}
+        initialType={mealSlots.find((slot) => mealTemplateNames(slot.type).includes(suggestionPlan.recipe.name))?.type ?? "Lunch"}
+        meals={meals} busy={saveSuggestedMeal.isPending}
+        error={saveSuggestedMeal.error ? messageFrom(saveSuggestedMeal.error) : undefined}
+        onClose={() => setSuggestionPlan(undefined)}
+        onSave={(plan) => saveSuggestedMeal.mutate({ selection: suggestionPlan, plan })} />}
+      {showTemplates && <MealTemplateDialog
+        homeId={homeId} weekStart={dates[0]} dishCount={plannedDishCount}
+        newKey={() => newOperationKey("meal-template")}
+        load={() => request(`/api/homes/${homeId}/meal-templates`)}
+        save={(name, key) => request(`/api/homes/${homeId}/meal-templates`, {
+          method: "POST", body: JSON.stringify({ name, weekStart: dates[0], idempotencyKey: key }),
+        })}
+        apply={(templateId, target, entryIds) => request(`/api/homes/${homeId}/meals/apply-template`, {
+          method: "POST", body: JSON.stringify({ templateId, weekStart: target, entryIds }),
+        })}
+        onApplied={(target, result) => {
+          void refreshMeals();
+          setAnchorDate(target);
+          setShowTemplates(false);
+          const text = result.added > 0
+            ? (result.added === 1 ? "Se añadió 1 plato de la plantilla." : `Se añadieron ${result.added} platos de la plantilla.`)
+            : "Los platos seleccionados ya estaban en esta semana.";
+          setWeekShoppingNotice({ weekStart: target, text });
+        }}
+        onClose={() => setShowTemplates(false)} />}
+      {copyWeek && (
+        <Modal visible transparent animationType="fade" onRequestClose={() => {
+          if (!copyMealWeek.isPending) setCopyWeek(undefined);
+        }}>
+          <View style={styles.modalBackdrop}>
+            <View style={styles.modalCard}>
+              <Text style={styles.modalTitle} accessibilityRole="header">Copiar semana</Text>
+              <Text style={styles.panelMeta}>Origen · {mealWeekLabel(copyWeek.source)}</Text>
+              <Text style={styles.fieldLabel}>Semana de destino</Text>
+              <View style={styles.mealPeriodHeader}>
+                <Pressable accessibilityRole="button" accessibilityLabel="Semana de destino anterior"
+                  style={styles.monthButton} disabled={copyMealWeek.isPending}
+                  onPress={() => setCopyWeek({ ...copyWeek, target: shiftMealDate(copyWeek.target, -7) })}>
+                  <Text style={styles.monthButtonText}>‹</Text>
+                </Pressable>
+                <Text accessibilityLiveRegion="polite" style={styles.mealPeriodTitle}>
+                  {mealWeekLabel(copyWeek.target)} {copyWeek.target.slice(0, 4)}
+                </Text>
+                <Pressable accessibilityRole="button" accessibilityLabel="Semana de destino siguiente"
+                  style={styles.monthButton} disabled={copyMealWeek.isPending}
+                  onPress={() => setCopyWeek({ ...copyWeek, target: shiftMealDate(copyWeek.target, 7) })}>
+                  <Text style={styles.monthButtonText}>›</Text>
+                </Pressable>
+              </View>
+              <Text style={styles.panelMeta}>{copyWeek.source === copyWeek.target
+                ? "Elige una semana distinta de la de origen."
+                : "Los platos copiados se añaden a los que ya hay en la semana de destino."}</Text>
+              {copyMealWeek.error && <Text accessibilityLiveRegion="polite" style={styles.weekShoppingNotice}>{messageFrom(copyMealWeek.error)}</Text>}
+              <View style={styles.modalActions}>
+                <AccessibleButton label="Cancelar" disabled={copyMealWeek.isPending} style={styles.secondaryButton}
+                  textStyle={styles.secondaryButtonText} onPress={() => setCopyWeek(undefined)} />
+                <AccessibleButton label="Copiar platos" busy={copyMealWeek.isPending} disabled={copyWeek.source === copyWeek.target}
+                  style={styles.button} textStyle={styles.buttonText} onPress={() => copyMealWeek.mutate(copyWeek)} />
+              </View>
+            </View>
+          </View>
+        </Modal>
+      )}
+      {weekDraft && (
+        <ShoppingDraft key={weekDraft.key} title="Compra del menú" name={`Compra · ${mealWeekLabel(weekDraft.start)}`}
+          hint={[
+            weekDraft.preview.items.length
+              ? "Las cantidades ya tienen en cuenta el inventario y las listas pendientes. Puedes ajustarlas antes de guardar."
+              : "El inventario y las listas pendientes cubren los ingredientes del menú.",
+            weekDraft.preview.mealsWithoutIngredients ? skippedMenuMeals(weekDraft.preview.mealsWithoutIngredients) : "",
+          ].filter(Boolean).join(" ")}
+          rows={weekDraft.preview.items.map((row) => ({ ...row, note: menuShoppingNote(row) }))}
+          coveredRows={weekDraft.preview.coveredItems?.map((row) => ({ ...row, note: menuShoppingNote(row) }))}
+          busy={saveWeekShopping.isPending || previewWeekShopping.isPending}
+          error={previewWeekShopping.error || saveWeekShopping.error ? messageFrom(previewWeekShopping.error ?? saveWeekShopping.error) : undefined}
+          onRefresh={() => previewWeekShopping.mutate(weekDraft.start)}
+          onClose={() => setWeekDraft(undefined)} onSave={(name, items) => saveWeekShopping.mutate({ draft: weekDraft, name, items })} />
+      )}
       <Modal
         visible={!!editor}
         transparent
@@ -2010,6 +2315,7 @@ function MealPlanner({
                     recipes.find((recipe) => recipe.ingredients.length && normalizeShoppingName(recipe.name) === normalizeShoppingName(name));
                   setSelectedRecipeId(linked?.id);
                   setBaseRecipe(linked ? undefined : findMealTemplate(name));
+                  setMealServings(previous?.servings?.toString() ?? "");
                 }}
               />
             )}
@@ -2027,14 +2333,25 @@ function MealPlanner({
               <Pressable accessibilityRole="button" style={[styles.recipePickerChip, !selectedRecipeId && !baseRecipe && styles.recipePickerChipActive]} onPress={() => chooseRecipe()}><Text style={styles.recipePickerText}>Sin receta</Text></Pressable>
               {recipes.map((recipe) => <Pressable key={recipe.id} accessibilityRole="button" accessibilityLabel={`Usar receta ${recipe.name}`} style={[styles.recipePickerChip, selectedRecipeId === recipe.id && styles.recipePickerChipActive]} onPress={() => chooseRecipe(recipe)}><Text style={styles.recipePickerText}>{recipe.name}</Text></Pressable>)}
             </ScrollView>
+            {hasMealRecipe && (
+              <>
+                <Text style={styles.fieldLabel}>Raciones para este plato</Text>
+                <QuickChoices label="Elegir raciones para este plato" options={["1", "2", "3", "4", "6", "8"]}
+                  value={mealServings || defaultServings?.toString()} onChoose={setMealServings} />
+                <TextInput accessibilityLabel="Raciones para este plato" style={styles.input} keyboardType="number-pad"
+                  placeholder={defaultServings?.toString() ?? "De 1 a 100"} maxLength={3}
+                  value={mealServings} onChangeText={setMealServings} />
+                {!validMealServings && <Text style={styles.panelMeta}>Introduce un número entero del 1 al 100.</Text>}
+              </>
+            )}
             {baseRecipe && (
               <View style={styles.recipeMealPreview}>
-                <Text style={styles.recipeMealPreviewTitle}>Receta base · {baseRecipe.servings} raciones · {baseRecipe.preparationMinutes} min</Text>
+                <Text style={styles.recipeMealPreviewTitle}>Receta base · {recipeFacts(baseRecipe)}</Text>
                 <Text style={styles.recipeMealPreviewText}>{baseRecipe.ingredients.map((ingredient) => `${ingredient.quantity} ${ingredient.unit} ${ingredient.name}`).join(" · ")}</Text>
                 <Text style={styles.recipeMealPreviewText}>Al guardar, se vincula al plato y queda en tu recetario.</Text>
               </View>
             )}
-            {selectedRecipeId ? (() => { const recipe = recipes.find((item) => item.id === selectedRecipeId); return recipe ? <View style={styles.recipeMealPreview}><Text style={styles.recipeMealPreviewTitle}>{recipe.servings} raciones · {recipe.preparationMinutes} min</Text><Text style={styles.recipeMealPreviewText}>{recipe.ingredients.map((ingredient) => `${ingredient.quantity} ${ingredient.unit} ${ingredient.name}`).join(" · ") || "Sin ingredientes"}</Text>{!!recipe.ingredients.length && <Pressable accessibilityRole="button" style={styles.recipeShoppingButton} disabled={addRecipeToShopping.isPending} onPress={() => addRecipeToShopping.mutate(recipe.id)}><Text style={styles.recipeShoppingButtonText}>＋ Pasar ingredientes a Compras</Text></Pressable>}</View> : null; })() : null}
+            {selectedRecipeId ? (() => { const recipe = recipes.find((item) => item.id === selectedRecipeId); return recipe ? <View style={styles.recipeMealPreview}><Text style={styles.recipeMealPreviewTitle}>{recipeFacts(recipe)}</Text><Text style={styles.recipeMealPreviewText}>{recipe.ingredients.map((ingredient) => `${ingredient.quantity} ${ingredient.unit} ${ingredient.name}`).join(" · ") || "Sin ingredientes"}</Text>{!!recipe.ingredients.length && <Pressable accessibilityRole="button" style={styles.recipeShoppingButton} disabled={addRecipeToShopping.isPending} onPress={() => addRecipeToShopping.mutate(recipe.id)}><Text style={styles.recipeShoppingButtonText}>＋ Pasar ingredientes a Compras</Text></Pressable>}</View> : null; })() : null}
             {!!selectedRecipeId && shoppingStatus(selectedRecipeId)}
             </ScrollView>
             <View style={styles.modalActions}>
@@ -2059,7 +2376,7 @@ function MealPlanner({
               <AccessibleButton
                 label="Guardar"
                 busy={saveMeal.isPending}
-                disabled={!mealTitle.trim()}
+                disabled={!mealTitle.trim() || !validMealServings}
                 style={styles.button}
                 textStyle={styles.buttonText}
                 onPress={() => saveMeal.mutate()}
@@ -2076,6 +2393,12 @@ function MealPlanner({
               {recipeEditor === "new" && <QuickChoices label="Empezar con una receta base" options={mealTemplates.map((template) => template.name)} onChoose={loadBaseRecipe} />}
               <Text style={styles.fieldLabel}>Nombre</Text><TextInput accessibilityLabel="Nombre de la receta" style={styles.input} placeholder="Ej. Lasaña de verduras" value={recipeName} maxLength={120} onChangeText={setRecipeName} />
               <View style={styles.recipeNumbersRow}><View style={{ flex: 1 }}><Text style={styles.fieldLabel}>Raciones</Text><TextInput accessibilityLabel="Raciones" style={styles.input} keyboardType="number-pad" value={recipeServings} onChangeText={setRecipeServings} /></View><View style={{ flex: 1 }}><Text style={styles.fieldLabel}>Minutos</Text><TextInput accessibilityLabel="Tiempo de preparación" style={styles.input} keyboardType="number-pad" value={recipeMinutes} onChangeText={setRecipeMinutes} /></View></View>
+              <Text style={styles.fieldLabel}>Kcal estimadas por ración</Text>
+              <TextInput accessibilityLabel="Kcal estimadas por ración" style={styles.input} keyboardType="number-pad"
+                placeholder="Opcional" value={recipeCalories} onChangeText={setRecipeCalories} maxLength={5} />
+              <QuickChoices label={recipeDiet ? `Tipo de receta · ${recipeDiets[recipeDiet]}` : "Elegir tipo de receta"}
+                options={["Sin clasificar", ...Object.values(recipeDiets)]}
+                onChoose={(label) => setRecipeDiet((Object.keys(recipeDiets) as RecipeDiet[]).find((diet) => recipeDiets[diet] === label) ?? "")} />
               <QuickChoices label="Ajustar raciones y cantidades" options={["1", "2", "3", "4", "6", "8"]} value={recipeServings}
                 onChoose={(servings) => {
                   const previous = Number(recipeServings);
@@ -2823,7 +3146,8 @@ function InventoryBoard({
   const [search, setSearch] = useState("");
   const [categoryFilter, setCategoryFilter] = useState("");
   const [onlyLow, setOnlyLow] = useState(false);
-  const [notice, setNotice] = useState("");
+  const [notice, setNotice] = useState<string | { text: string; listId: string; listName: string }>("");
+  const [runOut, setRunOut] = useState<{ product: ProductItem; key: string }>();
   const [productActions, setProductActions] = useState<string>();
   const [restock, setRestock] = useState<{ key: string; rows: DraftProduct[] }>();
   const replenish = useMutation({
@@ -2975,7 +3299,9 @@ function InventoryBoard({
     <>
       {removeProduct.error && <PanelError message={`No se pudo borrar el producto. ${messageFrom(removeProduct.error)}`} />}
       {movement.error && !adjustment && <PanelError message={messageFrom(movement.error)} />}
-      {!!notice && <Text accessibilityLiveRegion="polite" style={styles.panelMeta}>{notice}</Text>}
+      {!!notice && <Text accessibilityLiveRegion="polite" style={styles.panelMeta}>{typeof notice === "string" ? notice : notice.text}</Text>}
+      {typeof notice !== "string" && <AccessibleButton label={`Abrir ${notice.listName}`} style={styles.secondaryButton}
+        textStyle={styles.secondaryButtonText} onPress={() => onOpenList(notice.listId)} />}
       {products.length ? (
         <ScrollView contentContainerStyle={styles.inventoryContent}>
           <View style={styles.inventoryOverview}>
@@ -3014,7 +3340,7 @@ function InventoryBoard({
                     <Text style={styles.cardTitle}>{product.name}</Text>
                     <Text style={styles.panelMeta}>
                       {product.location ?? "Sin ubicación"}
-                      {low ? " · Stock bajo" : ""}
+                      {product.quantity === 0 ? " · Agotado" : low ? " · Stock bajo" : ""}
                       {product.barcode ? ` · ${product.barcode}` : ""}
                     </Text>
                   </View>
@@ -3032,6 +3358,11 @@ function InventoryBoard({
                   <Pressable accessibilityRole="button" accessibilityLabel={`Añadir una unidad a ${product.name}`}
                     style={styles.stockAction} disabled={movement.isPending}
                     onPress={() => quickStock(product, 1)}><Text style={styles.stockActionText}>+1</Text></Pressable>
+                  <Pressable accessibilityRole="button" accessibilityLabel={`Se acabó ${product.name}`}
+                    style={[styles.stockAction, styles.stockRunOutAction]} disabled={movement.isPending}
+                    onPress={() => { setNotice(""); setRunOut({ product, key: newOperationKey("run-out") }); }}>
+                    <Text style={styles.stockActionText}>Se acabó</Text>
+                  </Pressable>
                   <Pressable accessibilityRole="button" accessibilityLabel={`Opciones de ${product.name}`}
                     aria-expanded={productActions === product.id} style={styles.stockAction}
                     onPress={() => setProductActions(productActions === product.id ? undefined : product.id)}>
@@ -3123,6 +3454,27 @@ function InventoryBoard({
         homeId={homeId}
         onClose={() => setScannerOpen(false)}
       />
+      {runOut && <RunOutDialog key={runOut.key}
+        homeId={homeId} productId={runOut.product.id} productName={runOut.product.name}
+        load={() => request(`/api/homes/${homeId}/products/${runOut.product.id}/run-out-preview`)}
+        confirm={(input) => request(`/api/homes/${homeId}/products/${runOut.product.id}/run-out`, {
+          method: "POST", body: JSON.stringify({ ...input, idempotencyKey: runOut.key }),
+        })}
+        onDone={(result) => {
+          setRunOut(undefined);
+          refresh();
+          void qc.invalidateQueries({ queryKey: ["shopping-lists", homeId] });
+          void qc.invalidateQueries({ queryKey: ["recipe-suggestions", homeId] });
+          if (!result.pending) {
+            setNotice("El producto ya se había marcado como agotado.");
+            return;
+          }
+          const { listId, listName, isPurchased } = result.pending;
+          const text = result.added ? `Agotado. Añadido a «${listName}».`
+            : `Agotado. Ya estaba ${isPurchased ? "por recibir" : "por comprar"} en «${listName}».`;
+          setNotice({ text, listId, listName });
+        }}
+        onClose={() => setRunOut(undefined)} />}
       {restock && (
         <ShoppingDraft key={restock.key} name={restock.rows.length === 1 ? `Reponer ${restock.rows[0].name.slice(0, 111)}` : "Reposición del hogar"}
           rows={restock.rows} busy={replenish.isPending}
@@ -3704,6 +4056,7 @@ type ShoppingItem = {
   id: string;
   productId?: string | null;
   name: string;
+  category?: string | null;
   quantity: number;
   unit: string;
   isPurchased: boolean;
@@ -3711,10 +4064,20 @@ type ShoppingItem = {
   actualPrice?: number | null;
 };
 type ShoppingListItem = { id: string; name: string; createdAt?: string; items: ShoppingItem[] };
-const shoppingUnits = ["unidad", "kg", "g", "L", "paquete"] as const;
+const shoppingUnits = ["unidad", "kg", "g", "L", "ml", "paquete", "caja", "botella", "lata", "rollo", "m"] as const;
 function matchesShoppingFilter(item: ShoppingItem, filter: "pending" | "receive" | "received" | "all", search: string) {
   const stage = item.isReceived ? "received" : item.isPurchased ? "receive" : "pending";
   return (filter === "all" || stage === filter) && normalizeShoppingName(item.name).includes(normalizeShoppingName(search));
+}
+function groupShoppingItems(items: ShoppingItem[]) {
+  const sections = new Map<string, ShoppingItem[]>();
+  for (const item of items) {
+    const section = findCatalogProduct(item.name)?.group ?? item.category ?? "Otros productos";
+    const group = sections.get(section) ?? [];
+    group.push(item);
+    sections.set(section, group);
+  }
+  return [...sections].sort(([a], [b]) => a.localeCompare(b, "es"));
 }
 function saveShoppingBatch(homeId: string, name: string, items: DraftRows, idempotencyKey: string, sourceListId?: string) {
   return request(`/api/homes/${homeId}/shopping-lists/batch`, {
@@ -3729,6 +4092,7 @@ function ShoppingBoard({
   isLoading,
   focusedListId,
   loadFailed,
+  today,
   onReload,
 }: {
   lists: ShoppingListItem[];
@@ -3736,6 +4100,7 @@ function ShoppingBoard({
   isLoading: boolean;
   focusedListId?: string;
   loadFailed: boolean;
+  today: string;
   onReload: () => void;
 }) {
   const qc = useQueryClient();
@@ -3744,18 +4109,21 @@ function ShoppingBoard({
   const [selection, setSelection] = useState<{ id: string; focus?: string }>();
   const [filter, setFilter] = useState<"pending" | "receive" | "received" | "all">("pending");
   const [listSearch, setListSearch] = useState("");
+  const [itemActions, setItemActions] = useState<string>();
   const [copy, setCopy] = useState<{ source: ShoppingListItem; key: string }>();
+  const [receiptKey, setReceiptKey] = useState<string>();
   const [shoppingNotice, setShoppingNotice] = useState("");
   const selectedList = lists.find((list) => list.id === (selection?.focus === focusedListId && selection ? selection.id : focusedListId)) ?? lists[0];
   const chooseList = (id: string) => {
     setSelection({ id, focus: focusedListId });
     setFilter("pending");
     setListSearch("");
+    setItemActions(undefined);
   };
-  const stockForCopy = useQuery<ProductItem[]>({
+  const stockForShopping = useQuery<ProductItem[]>({
     queryKey: ["products", homeId],
     queryFn: () => request(`/api/homes/${homeId}/products`),
-    enabled: !!copy,
+    enabled: !!copy || !!receiptKey,
   });
   const copyList = useMutation({
     mutationFn: ({ name, rows, draft }: { name: string; rows: DraftRows; draft: NonNullable<typeof copy> }) =>
@@ -3770,8 +4138,6 @@ function ShoppingBoard({
   const [activeList, setActiveList] = useState<string>();
   const [itemName, setItemName] = useState("");
   const [itemQuantity, setItemQuantity] = useState("1");
-  const [expandedShoppingGroup, setExpandedShoppingGroup] =
-    useState<string>();
   const [itemUnit, setItemUnit] = useState<(typeof shoppingUnits)[number]>(
     "unidad",
   );
@@ -3794,20 +4160,22 @@ function ShoppingBoard({
       name,
       quantity,
       unit,
+      category,
     }: {
       name: string;
       quantity: number;
       unit: string;
+      category?: string | null;
     }) =>
       request(`/api/homes/${homeId}/shopping-lists/${activeList}/items`, {
         method: "POST",
-        body: JSON.stringify({ name, quantity, unit }),
+        body: JSON.stringify({ name, quantity, unit, category: category ?? findCatalogProduct(name)?.category }),
       }),
     onSuccess: () => {
       setItemName("");
       setItemQuantity("1");
       setItemUnit("unidad");
-      refresh();
+      return refresh();
     },
     onError: (error) =>
       Alert.alert("No se pudo añadir el producto", messageFrom(error)),
@@ -3959,21 +4327,46 @@ function ShoppingBoard({
         });
     } else toggle.mutate({ listId, item, isPurchased: true });
   };
+  const purchasedCount = selectedList?.items.filter((item) => item.isPurchased).length ?? 0;
+  const receiveCount = selectedList?.items.filter((item) => item.isPurchased && !item.isReceived).length ?? 0;
+  const scanReceiptButton = <AccessibleButton label="Escanear ticket" style={styles.secondaryButton}
+    textStyle={styles.secondaryButtonText} onPress={() => setReceiptKey(newOperationKey("receipt"))} />;
+  const receiptDialog = receiptKey && <ReceiptReviewDialog key={receiptKey} today={today}
+    inventoryNames={(stockForShopping.data ?? []).map((product) => product.name)}
+    scan={(form) => request(`/api/homes/${homeId}/shopping-lists/receipt-scan`, { method: "POST", body: form })
+      .catch((error) => { throw new Error(messageFrom(error)); })}
+    confirm={(receipt) => request(`/api/homes/${homeId}/shopping-lists/receipt-imports`, {
+      method: "POST", body: JSON.stringify({ ...receipt, creationKey: receiptKey }),
+    }).catch((error) => { throw new Error(messageFrom(error)); })}
+    onDone={async ({ id, totalPaid }) => {
+      await qc.invalidateQueries({ queryKey: ["shopping-lists", homeId] });
+      chooseList(id);
+      setFilter("received");
+      setReceiptKey(undefined);
+      for (const resource of ["products", "alerts", "budget", "recipe-suggestions"]) {
+        void qc.invalidateQueries({ queryKey: [resource, homeId] });
+      }
+      setShoppingNotice(`Ticket registrado. Inventario actualizado y gasto de ${totalPaid.toLocaleString("es-ES", { style: "currency", currency: "EUR" })}.`);
+    }}
+    onClose={() => setReceiptKey(undefined)} />;
   if (isLoading) return <ActivityIndicator />;
   if (loadFailed) return <PanelError message="No se pudieron cargar las listas." onRetry={onReload} />;
   if (!lists.length)
     return (
-      <View style={styles.empty}>
-        <Text style={styles.cardTitle}>No hay listas</Text>
-        <Text style={styles.muted}>
-          Crea una lista de compra desde el botón superior.
-        </Text>
-      </View>
+      <>
+        <View style={styles.empty}>
+          <Text style={styles.cardTitle}>No hay listas</Text>
+          {scanReceiptButton}
+        </View>
+        {receiptDialog}
+      </>
     );
   return (
     <>
+      {receiptDialog}
       <ScrollView contentContainerStyle={{ gap: 14, paddingBottom: 40 }}>
         {!!shoppingNotice && <Text accessibilityLiveRegion="polite" style={styles.panelMeta}>{shoppingNotice}</Text>}
+        {scanReceiptButton}
         <ScrollView horizontal showsHorizontalScrollIndicator={false}
           style={styles.shoppingListSelector} contentContainerStyle={styles.secondaryAccess}>
           {lists.map((list) => (
@@ -3987,12 +4380,12 @@ function ShoppingBoard({
           ))}
         </ScrollView>
         {[selectedList].filter((list): list is ShoppingListItem => !!list).map((list) => (
-          <View key={list.id} style={styles.card}>
+          <View key={list.id} style={[styles.card, styles.shoppingListSurface]}>
             <View style={[styles.shoppingListHeader, showShoppingColumns && styles.inventoryHeader]}>
               <View style={showShoppingColumns ? { flex: 1, minWidth: 0 } : undefined}>
-                <Text style={styles.cardTitle}>{list.name}</Text>
-                <Text style={styles.muted}>
-                  {list.items.filter((item) => !item.isPurchased).length} pendientes · {list.items.filter((item) => item.isPurchased && !item.isReceived).length} por recibir
+                <Text style={styles.shoppingListTitle} accessibilityRole="header">{list.name}</Text>
+                <Text style={styles.panelMeta}>
+                  {purchasedCount} de {list.items.length} comprados · {receiveCount} por recibir
                 </Text>
               </View>
               <View style={[styles.shoppingListActions, showShoppingColumns && styles.shoppingListActionsWide]}>
@@ -4027,79 +4420,61 @@ function ShoppingBoard({
                 </Pressable>
               </View>
             </View>
+            {!!list.items.length && <View accessibilityRole="progressbar"
+              accessibilityLabel={`Progreso de ${list.name}`}
+              aria-valuemin={0} aria-valuemax={list.items.length} aria-valuenow={purchasedCount}
+              style={styles.shoppingProgressTrack}>
+              <View style={[styles.shoppingProgressFill, { width: `${100 * purchasedCount / list.items.length}%` }]} />
+            </View>}
             <PanelFilters label="Mostrar productos de compra" value={filter} onChange={setFilter}
               options={[["pending", "Pendientes"], ["receive", "Por recibir"], ["received", "Recibidos"], ["all", "Todos"]]} />
             {list.items.length >= 5 && <TextInput accessibilityLabel="Buscar en la lista de compra" style={styles.input}
               placeholder="Buscar producto…" value={listSearch} onChangeText={setListSearch} />}
             {(toggle.error || receive.error) && <PanelError message={messageFrom(toggle.error ?? receive.error)} />}
+            {!!receiveCount && (
+              <AccessibleButton
+                label="Confirmar entrada en casa"
+                busy={receive.isPending}
+                style={styles.receiveButton}
+                textStyle={styles.receiveButtonText}
+                onPress={() => receive.mutate(list.id)}
+              />
+            )}
             {!list.items.some((item) => matchesShoppingFilter(item, filter, listSearch)) && (
               <Text style={styles.panelMeta}>{filter === "pending" && !listSearch ? "Nada pendiente de comprar." : "No hay productos en esta vista."}</Text>
             )}
-            <View style={styles.shoppingItemsGrid}>
-              {list.items.filter((item) => matchesShoppingFilter(item, filter, listSearch)).map((item) => (
-                <View
-                  key={item.id}
-                  style={[
-                    styles.shoppingItemCard,
-                    showShoppingColumns && styles.shoppingItemCardWide,
-                  ]}
-                >
-                  <View style={styles.shoppingItemHeader}>
-                    <Text
-                      style={[
-                        styles.shoppingName,
-                        item.isPurchased && styles.completedText,
-                      ]}
-                    >
-                      {item.name}
-                    </Text>
-                    <View
-                      style={[
-                        styles.shoppingStatusBadge,
-                        item.isPurchased && styles.shoppingStatusPurchased,
-                        item.isReceived && styles.shoppingStatusReceived,
-                      ]}
-                    >
-                      <Text style={styles.shoppingStatusText}>
-                        {item.isReceived
-                          ? "En inventario"
-                          : item.isPurchased
-                            ? "Comprado"
-                            : "Pendiente"}
-                      </Text>
-                    </View>
-                  </View>
-                  <View style={styles.shoppingItemMeta}>
-                    <Text style={styles.shoppingQuantityBadge}>
-                      {item.quantity} {item.unit}
-                    </Text>
-                    {item.actualPrice != null && (
-                      <Text style={styles.shoppingPrice}>
-                        {item.actualPrice.toFixed(2)} €
-                      </Text>
-                    )}
-                  </View>
-                  {!item.isReceived ? (
-                    <View style={styles.shoppingItemActions}>
+            {groupShoppingItems(list.items.filter((item) => matchesShoppingFilter(item, filter, listSearch))).map(([section, rows]) => (
+              <View key={section} style={styles.shoppingSection}>
+                <View style={styles.shoppingSectionHeader}>
+                  <Text style={styles.shoppingSectionTitle} accessibilityRole="header">{section}</Text>
+                  <Text style={styles.shoppingSectionCount}>{rows.length}</Text>
+                </View>
+                {rows.map((item) => (
+                  <View key={item.id} style={styles.shoppingCompactItem}>
+                    <View style={styles.shoppingCompactRow}>
                       <Pressable
                         accessibilityRole="button"
-                        accessibilityLabel={
-                          item.isPurchased
-                            ? `Desmarcar ${item.name} como comprado`
-                            : `Marcar ${item.name} como comprado`
-                        }
-                        style={styles.shoppingPurchaseButton}
-                        disabled={toggle.isPending}
+                        accessibilityLabel={item.isPurchased ? `${item.isReceived ? "Recibido" : "Desmarcar"} ${item.name}${item.isReceived ? "" : " como comprado"}`
+                          : `Marcar ${item.name} como comprado`}
+                        disabled={toggle.isPending || item.isReceived}
+                        style={styles.shoppingCheckTarget}
                         onPress={() => toggleShoppingItem(list.id, item)}
                       >
-                        <Text style={styles.shoppingPurchaseText}>
-                          {item.isPurchased ? "Desmarcar" : "✓ Comprado"}
-                        </Text>
+                        <View style={[styles.shoppingTick, item.isPurchased && styles.shoppingTickDone]}>
+                          <Text style={styles.shoppingTickText}>{item.isPurchased ? "✓" : ""}</Text>
+                        </View>
                       </Pressable>
-                      {item.isPurchased && (
+                      <View style={styles.shoppingCompactDetails}>
+                        <Text style={[styles.shoppingName, item.isReceived && styles.completedText]}>{item.name}</Text>
+                        <Text style={styles.shoppingRowMeta}>
+                          {item.quantity} {item.unit}
+                          {item.actualPrice != null ? ` · ${item.actualPrice.toFixed(2)} €` : ""}
+                          {item.isReceived ? " · En inventario" : item.isPurchased ? " · Por recibir" : ""}
+                        </Text>
+                      </View>
+                      {item.isPurchased && !item.isReceived && (
                         <Pressable accessibilityRole="button" accessibilityLabel={`Anotar precio de ${item.name}`}
-                          style={styles.shoppingEditButton}
-                          onPress={() => {
+                          style={styles.shoppingCompactAction} onPress={() => {
                             toggle.reset();
                             setPurchaseTarget({ listId: list.id, item });
                             setPurchasePrice(item.actualPrice != null ? String(item.actualPrice).replace(".", ",") : "");
@@ -4107,66 +4482,39 @@ function ShoppingBoard({
                           <Text style={styles.shoppingEditText}>Precio</Text>
                         </Pressable>
                       )}
-                    <Pressable
-                      accessibilityRole="button"
-                      accessibilityLabel={`Editar ${item.name}`}
-                      style={styles.shoppingEditButton}
-                      disabled={updateItem.isPending}
-                      onPress={() => {
-                        setEditTarget({ listId: list.id, item });
-                        setEditItemName(item.name);
-                        setEditItemQuantity(String(item.quantity));
-                        setEditItemUnit(item.unit);
-                      }}
-                    >
-                      <Text style={styles.shoppingEditText}>Editar</Text>
-                    </Pressable>
-                    <Pressable
-                      accessibilityRole="button"
-                      accessibilityLabel={`Borrar ${item.name}`}
-                      style={styles.shoppingDeleteButton}
-                      disabled={removeItem.isPending}
-                      onPress={() =>
-                        confirmDestructiveAction(
-                          "Borrar producto",
-                          `¿Quieres quitar “${item.name}” de esta lista?`,
-                          "Borrar",
-                          () =>
-                            removeItem.mutate({
-                              listId: list.id,
-                              itemId: item.id,
-                            }),
-                        )
-                      }
-                    >
-                      <Text style={styles.shoppingDeleteText}>Eliminar</Text>
-                    </Pressable>
+                      {!item.isReceived && <Pressable accessibilityRole="button" accessibilityLabel={`Opciones de compra de ${item.name}`}
+                        aria-expanded={itemActions === item.id} style={styles.shoppingCompactAction}
+                        onPress={() => setItemActions((current) => current === item.id ? undefined : item.id)}>
+                        <Text style={styles.shoppingEditText}>···</Text>
+                      </Pressable>}
                     </View>
-                  ) : (
-                    <Text style={styles.shoppingReceivedHelp}>
-                      Recibido y guardado en el inventario
-                    </Text>
-                  )}
-                </View>
-              ))}
-            </View>
-            {!!list.items?.some((x) => x.isPurchased && !x.isReceived) && (
-              <Pressable
-                accessibilityRole="button"
-                disabled={receive.isPending}
-                style={styles.receiveButton}
-                onPress={() => receive.mutate(list.id)}
-              >
-                <Text style={styles.receiveButtonText}>
-                  Confirmar entrada en casa
-                </Text>
-              </Pressable>
-            )}
+                    {!item.isReceived && itemActions === item.id && (
+                      <View style={styles.shoppingInlineActions}>
+                        <AccessibleButton label={`Editar ${item.name}`} style={styles.shoppingEditButton}
+                          textStyle={styles.shoppingEditText} disabled={updateItem.isPending}
+                          onPress={() => {
+                            setEditTarget({ listId: list.id, item });
+                            setEditItemName(item.name);
+                            setEditItemQuantity(String(item.quantity));
+                            setEditItemUnit(item.unit);
+                          }}><Text style={styles.shoppingEditText}>Editar</Text></AccessibleButton>
+                        <AccessibleButton label={`Borrar ${item.name}`} style={styles.shoppingDeleteButton}
+                          textStyle={styles.shoppingDeleteText} disabled={removeItem.isPending}
+                          onPress={() => confirmDestructiveAction(
+                            "Borrar producto", `¿Quieres quitar «${item.name}» de esta lista?`, "Borrar",
+                            () => removeItem.mutate({ listId: list.id, itemId: item.id }),
+                          )}><Text style={styles.shoppingDeleteText}>Quitar</Text></AccessibleButton>
+                      </View>
+                    )}
+                  </View>
+                ))}
+              </View>
+            ))}
           </View>
         ))}
       </ScrollView>
       {copy && (
-        stockForCopy.isPending ? (
+        stockForShopping.isPending ? (
           <Modal visible transparent onRequestClose={() => setCopy(undefined)}>
             <View style={styles.modalBackdrop}><View style={styles.modalCard}>
               <ActivityIndicator />
@@ -4176,8 +4524,8 @@ function ShoppingBoard({
           </Modal>
         ) : (
           <ShoppingDraft key={copy.key} name={`${copy.source.name.slice(0, 111)} · copia`}
-            rows={copy.source.items} inventory={stockForCopy.data ?? []} busy={copyList.isPending}
-            error={copyList.error ? messageFrom(copyList.error) : stockForCopy.isError ? "No se pudo consultar el stock. Puedes revisar los productos manualmente." : undefined}
+            rows={copy.source.items} inventory={stockForShopping.data ?? []} busy={copyList.isPending}
+            error={copyList.error ? messageFrom(copyList.error) : stockForShopping.isError ? "No se pudo consultar el stock. Puedes revisar los productos manualmente." : undefined}
             onClose={() => setCopy(undefined)}
             onSave={(name, rows) => copyList.mutate({ name, rows, draft: copy })}
           />
@@ -4204,7 +4552,7 @@ function ShoppingBoard({
             </View>
             <ScrollView contentContainerStyle={styles.shoppingPresetContent} keyboardShouldPersistTaps="handled">
               <Text style={styles.shoppingPresetHelp}>
-                Busca en el catálogo, repite artículos de tus listas o abre una categoría.
+                Toca un producto del catálogo para añadirlo con la cantidad y la unidad elegidas.
               </Text>
               <Text style={styles.fieldLabel}>
                 Cantidad del siguiente producto
@@ -4240,29 +4588,8 @@ function ShoppingBoard({
                 <Text style={styles.shoppingQuantityButtonText}>＋</Text>
               </Pressable>
               </View>
-              <View style={styles.shoppingUnitRow}>
-              {shoppingUnits.map((unit) => (
-                <Pressable
-                  key={unit}
-                  accessibilityRole="button"
-                  accessibilityState={{ selected: itemUnit === unit }}
-                  style={[
-                    styles.shoppingUnitChip,
-                    itemUnit === unit && styles.shoppingUnitChipActive,
-                  ]}
-                  onPress={() => setItemUnit(unit)}
-                >
-                  <Text
-                    style={[
-                      styles.shoppingUnitText,
-                      itemUnit === unit && styles.shoppingUnitTextActive,
-                    ]}
-                  >
-                    {unit}
-                  </Text>
-                </Pressable>
-              ))}
-              </View>
+              <QuickChoices label={`Unidad · ${itemUnit}`} options={shoppingUnits} value={itemUnit}
+                onChoose={(unit) => { const selected = shoppingUnits.find((option) => option === unit); if (selected) setItemUnit(selected); }} />
               <QuickChoices
                 label="Repetir un artículo de tus listas"
                 options={lists.flatMap((list) => list.items)
@@ -4271,94 +4598,14 @@ function ShoppingBoard({
                 onChoose={(name) => {
                   const previous = lists.flatMap((list) => list.items).find((item) => item.name === name);
                   if (previous && !addItem.isPending && !hasShoppingItem(activeItemNames, name)) {
-                    addItem.mutate({ name, quantity: previous.quantity, unit: previous.unit });
+                    addItem.mutate({ name, quantity: previous.quantity, unit: previous.unit, category: previous.category });
                   }
                 }}
               />
-              <QuickChoices
-                label="Catálogo de compras"
-                options={validItemQuantity && !addItem.isPending
-                  ? productPresets.map((product) => product.name).filter((name) => !hasShoppingItem(activeItemNames, name))
-                  : []}
-                onChoose={(name) => addItem.mutate({ name, quantity: numericItemQuantity, unit: itemUnit })}
+              <CatalogPicker label="Catálogo de compras" keepOpen
+                addedNames={activeItemNames} disabled={!validItemQuantity || addItem.isPending}
+                onChoose={(product) => addItem.mutate({ name: product.name, quantity: numericItemQuantity, unit: itemUnit, category: product.category })}
               />
-              {shoppingFoodPresets.map((group) => (
-              <View key={group.title} style={styles.shoppingPresetGroup}>
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={`${expandedShoppingGroup === group.title ? "Cerrar" : "Abrir"} categoría ${group.title}`}
-                  accessibilityState={{
-                    expanded: expandedShoppingGroup === group.title,
-                  }}
-                  style={styles.shoppingPresetHeader}
-                  onPress={() =>
-                    setExpandedShoppingGroup((current) =>
-                      current === group.title ? undefined : group.title,
-                    )
-                  }
-                >
-                  <Text style={styles.shoppingPresetTitle}>{group.title}</Text>
-                  <Text style={styles.shoppingPresetChevron}>
-                    {expandedShoppingGroup === group.title ? "⌃" : "⌄"}
-                  </Text>
-                </Pressable>
-                {expandedShoppingGroup === group.title && (
-                  <View style={styles.shoppingPresetItems}>
-                    {group.items.map((preset) => {
-                    const alreadyAdded = hasShoppingItem(
-                      activeItemNames,
-                      preset,
-                    );
-                    const isAdding =
-                      addItem.isPending && addItem.variables?.name === preset;
-                    return (
-                      <Pressable
-                        key={preset}
-                        accessibilityRole="button"
-                        accessibilityLabel={
-                          alreadyAdded
-                            ? `${preset}, ya añadido`
-                            : `Añadir ${preset}`
-                        }
-                        accessibilityState={{
-                          disabled:
-                            alreadyAdded ||
-                            !validItemQuantity ||
-                            addItem.isPending,
-                        }}
-                        style={[
-                          styles.shoppingPresetChip,
-                          alreadyAdded && styles.shoppingPresetChipAdded,
-                        ]}
-                        disabled={
-                          alreadyAdded ||
-                          !validItemQuantity ||
-                          addItem.isPending
-                        }
-                        onPress={() =>
-                          addItem.mutate({
-                            name: preset,
-                            quantity: numericItemQuantity,
-                            unit: itemUnit,
-                          })
-                        }
-                      >
-                        <Text
-                          style={[
-                            styles.shoppingPresetChipText,
-                            alreadyAdded && styles.shoppingPresetChipTextAdded,
-                          ]}
-                        >
-                          {alreadyAdded ? "✓ " : isAdding ? "… " : "＋ "}
-                          {preset}
-                        </Text>
-                      </Pressable>
-                    );
-                    })}
-                  </View>
-                )}
-              </View>
-              ))}
             <Text style={styles.fieldLabel}>Otro producto</Text>
             <TextInput
               style={styles.input}
@@ -4473,29 +4720,7 @@ function ShoppingBoard({
               </Pressable>
             </View>
             <Text style={styles.fieldLabel}>Unidad</Text>
-            <View style={styles.shoppingUnitRow}>
-              {shoppingUnits.map((unit) => (
-                <Pressable
-                  key={unit}
-                  accessibilityRole="button"
-                  accessibilityState={{ selected: editItemUnit === unit }}
-                  style={[
-                    styles.shoppingUnitChip,
-                    editItemUnit === unit && styles.shoppingUnitChipActive,
-                  ]}
-                  onPress={() => setEditItemUnit(unit)}
-                >
-                  <Text
-                    style={[
-                      styles.shoppingUnitText,
-                      editItemUnit === unit && styles.shoppingUnitTextActive,
-                    ]}
-                  >
-                    {unit}
-                  </Text>
-                </Pressable>
-              ))}
-            </View>
+            <QuickChoices label={`Unidad · ${editItemUnit}`} options={shoppingUnits} value={editItemUnit} onChoose={setEditItemUnit} />
             <TextInput
               accessibilityLabel="Unidad personalizada del producto"
               style={styles.input}
@@ -6154,6 +6379,8 @@ function CreateResourceModal({
   recentTitles,
   repeatEveryDays,
   onRepeat,
+  rotation,
+  onRotation,
   members,
   taskBoards,
   isSaving,
@@ -6184,6 +6411,8 @@ function CreateResourceModal({
   recentTitles: string[];
   repeatEveryDays: number;
   onRepeat: (days: number) => void;
+  rotation?: string[];
+  onRotation: (order?: string[]) => void;
   members: Member[];
   taskBoards: TaskBoardDefinition[];
   isSaving: boolean;
@@ -6205,7 +6434,9 @@ function CreateResourceModal({
   const validDate = /^\d{4}-\d{2}-\d{2}$/.test(date) && toDateKey(new Date(`${date}T12:00:00`)) === date;
   const invalidProduct = kind === "products" && (!productDetails.unit.trim() ||
     !Number.isFinite(inventoryNumber(productDetails.quantity)) || !Number.isFinite(inventoryNumber(productDetails.minimum)));
-  const blocked = !title.trim() || (needsDate && !validDate) || (needsTime && !validTime) || invalidProduct || isSaving;
+  const rotating = kind === "tasks" && repeatEveryDays > 0 && rotation !== undefined;
+  const invalidRotation = rotating && rotation.filter((id) => members.some((member) => member.userId === id)).length < 2;
+  const blocked = !title.trim() || (needsDate && !validDate) || (needsTime && !validTime) || invalidProduct || invalidRotation || isSaving;
   return (
     <Modal
       visible={visible}
@@ -6244,11 +6475,10 @@ function CreateResourceModal({
           ) : (
             <>
               {kind === "products" && (
-                <QuickChoices label="Catálogo de productos" options={productPresets.map((product) => product.name)}
-                  onChoose={(name) => {
-                    onTitle(name);
-                    const preset = productPresets.find((product) => product.name === name);
-                    if (preset) onProductCategory(preset.category);
+                <CatalogPicker label="Catálogo de productos"
+                  onChoose={(product) => {
+                    onTitle(product.name);
+                    onProductCategory(product.category);
                   }}
                 />
               )}
@@ -6297,12 +6527,16 @@ function CreateResourceModal({
             </>
           )}
           {kind === "tasks" && (
-            <QuickChoices
-              label={`Repetición · ${routineOptions.find((option) => option.days === repeatEveryDays)?.label ?? "No repetir"}`}
-              options={routineOptions.map((option) => option.label)}
-              value={routineOptions.find((option) => option.days === repeatEveryDays)?.label}
-              onChoose={(label) => onRepeat(routineOptions.find((option) => option.label === label)?.days ?? 0)}
-            />
+            <>
+              <QuickChoices
+                label={`Repetición · ${routineOptions.find((option) => option.days === repeatEveryDays)?.label ?? "No repetir"}`}
+                options={routineOptions.map((option) => option.label)}
+                value={routineOptions.find((option) => option.days === repeatEveryDays)?.label}
+                onChoose={(label) => onRepeat(routineOptions.find((option) => option.label === label)?.days ?? 0)}
+              />
+              {repeatEveryDays > 0 &&
+                <RoutineRotationFields members={members} order={rotation} onChange={onRotation} disabled={isSaving} />}
+            </>
           )}
           {kind === "products" && (
             <>
@@ -6386,6 +6620,7 @@ function CreateResourceModal({
                   </Pressable>
                 ))}
               </ScrollView>
+              {!rotating && <>
               <Text style={styles.fieldLabel}>Responsable</Text>
               <ScrollView horizontal showsHorizontalScrollIndicator={false}>
                 <Pressable
@@ -6410,6 +6645,7 @@ function CreateResourceModal({
                   </Pressable>
                 ))}
               </ScrollView>
+              </>}
             </>
           )}
           </ScrollView>
@@ -6991,6 +7227,7 @@ function HomeApp({ onLogout }: { onLogout: () => void }) {
   const [focusedShoppingList, setFocusedShoppingList] = useState<string>();
   const resourceKind = tab === "today" ? "tasks" : tab;
   const [repeatEveryDays, setRepeatEveryDays] = useState(0);
+  const [routineRotation, setRoutineRotation] = useState<string[]>();
   const [todayClock, setTodayClock] = useState(() => new Date());
   const [queuedTodayTasks, setQueuedTodayTasks] = useState<string[]>([]);
   const [todayNotice, setTodayNotice] = useState("");
@@ -7078,6 +7315,8 @@ function HomeApp({ onLogout }: { onLogout: () => void }) {
     setShowBudget(false);
     setShowMembers(false);
     setAssignee(undefined);
+    setRepeatEveryDays(0);
+    setRoutineRotation(undefined);
     setTaskBoardId(undefined);
     setTodayNotice("");
     setTab("today");
@@ -7103,10 +7342,14 @@ function HomeApp({ onLogout }: { onLogout: () => void }) {
       if (changes.postponeTo && !supportsSchedule) {
         throw new Error("Aplazar a mañana requiere actualizar el servidor de Home Manager.");
       }
-      const result = await queueableRequest(homeId, `/api/homes/${homeId}/tasks/${taskId}`, {
+      const path = `/api/homes/${homeId}/tasks/${taskId}`;
+      const options = {
         method: "PATCH",
         body: JSON.stringify(changes),
-      });
+      };
+      const result = changes.rotationUserIds
+        ? await request(path, options)
+        : await queueableRequest(homeId, path, options);
       if (changes.status) {
         const reminders = qc.getQueryData<ReminderItem[]>(["reminders", homeId]) ?? [];
         await Promise.allSettled(reminders
@@ -7121,6 +7364,7 @@ function HomeApp({ onLogout }: { onLogout: () => void }) {
         setTodayNotice("Cambio guardado. Se sincronizará cuando vuelva la conexión.");
       } else {
         setTodayNotice(action.changes.stopRecurrence ? "La tarea ya no se repetirá."
+          : action.changes.rotationUserIds ? "Turnos actualizados."
           : action.changes.status === "Completed" ? "Tarea completada." : "Tarea aplazada a mañana.");
       }
       for (const resource of ["tasks", "agenda-tasks", "task-boards", "reminders"]) {
@@ -7172,10 +7416,11 @@ function HomeApp({ onLogout }: { onLogout: () => void }) {
           title,
           priority: "Normal",
           dueAt: scheduled.toISOString(),
-          assignedUserId: assignee,
+          assignedUserId: repeatEveryDays && routineRotation?.length ? undefined : assignee,
           boardId: taskBoardId,
           checklist: [],
-          ...(repeatEveryDays ? { repeatEveryDays, routineDate: scheduledDate, routineTime: `${scheduledTime}:00` } : {}),
+          ...(repeatEveryDays ? { repeatEveryDays, routineDate: scheduledDate, routineTime: `${scheduledTime}:00`,
+            rotationUserIds: routineRotation?.filter((id) => members.data?.some((member) => member.userId === id)) } : {}),
         },
         events: { title, startsAt: scheduled.toISOString() },
         meals: { title, mealType: "Cena", plannedFor: scheduledDate },
@@ -7239,6 +7484,7 @@ function HomeApp({ onLogout }: { onLogout: () => void }) {
       setTaskBoardId(undefined);
       setReminderMinutes("none");
       setRepeatEveryDays(0);
+      setRoutineRotation(undefined);
       setCreateOpen(false);
       qc.invalidateQueries({ queryKey: [resourceKind, home?.id] });
       qc.invalidateQueries({ queryKey: ["reminders", home?.id] });
@@ -7624,6 +7870,7 @@ function HomeApp({ onLogout }: { onLogout: () => void }) {
         {tab === "today" ? (
           <TodayPanel
             key={home.id}
+            homeId={home.id}
             today={today}
             tomorrow={shiftMealDate(today, 1)}
             timeZone={homeTimeZone}
@@ -7637,7 +7884,28 @@ function HomeApp({ onLogout }: { onLogout: () => void }) {
             activeTaskId={todayAction.isPending ? todayAction.variables.taskId : undefined}
             queuedTaskIds={offlineCount ? queuedTodayTasks : []}
             onRetry={() => { void Promise.all([items.refetch(), todayEvents.refetch(), todayMeals.refetch()]); }}
+            onLoadCooking={(mealId) => request(`/api/homes/${home.id}/meals/${mealId}/cooking-preview`)}
+            onConfirmCooking={(mealId, ingredients) => request(`/api/homes/${home.id}/meals/${mealId}/cook`, {
+              method: "POST", body: JSON.stringify({ items: ingredients }),
+            })}
+            onCooked={(mealId, result, hasConsumption) => {
+              qc.setQueryData<MealItem[]>(["meals", home.id], (current) => current?.map((meal) =>
+                meal.id === mealId ? { ...meal, cookedAt: result.cookedAt } : meal));
+              for (const resource of ["meals", "products", "alerts", "inventory-batches"]) {
+                void qc.invalidateQueries({ queryKey: [resource, home.id] });
+              }
+              setTodayNotice(result.alreadyCooked ? "El plato ya figuraba como cocinado."
+                : hasConsumption ? "Plato cocinado e inventario actualizado." : "Plato marcado como cocinado.");
+            }}
             onAction={(action) => todayAction.mutate({ homeId: home.id, supportsSchedule: !!home.timeZone, ...action })}
+            onSaveRotation={async (taskId, rotationUserIds) => {
+              try {
+                await todayAction.mutateAsync({ homeId: home.id, supportsSchedule: !!home.timeZone,
+                  taskId, changes: { rotationUserIds } });
+              } catch (error) {
+                throw new Error(isNetworkError(error) ? "Conéctate a Internet para cambiar los turnos." : messageFrom(error));
+              }
+            }}
             onStopRoutine={(task) => confirmDestructiveAction(
               "Dejar de repetir",
               `«${task.title}» seguirá pendiente y dejará de generar próximas tareas.`,
@@ -7666,7 +7934,12 @@ function HomeApp({ onLogout }: { onLogout: () => void }) {
           meals={items.data ?? []}
           recipes={recipes.data ?? []}
           homeId={home.id}
+          today={today}
           isLoading={items.isLoading || recipes.isLoading}
+          onOpenList={(id) => {
+            setFocusedShoppingList(id);
+            setTab("shopping-lists");
+          }}
         />
       ) : tab === "products" ? (
         <InventoryBoard
@@ -7684,6 +7957,7 @@ function HomeApp({ onLogout }: { onLogout: () => void }) {
         <ShoppingBoard
           lists={items.data ?? []}
           homeId={home.id}
+          today={today}
           isLoading={items.isLoading}
           focusedListId={focusedShoppingList}
           loadFailed={items.isError}
@@ -7772,7 +8046,9 @@ function HomeApp({ onLogout }: { onLogout: () => void }) {
         productError={tab === "products" && add.error ? messageFrom(add.error) : undefined}
         recentTitles={resourceKind === "tasks" || resourceKind === "events" ? (items.data ?? []).map((item) => item.title ?? "") : []}
         repeatEveryDays={repeatEveryDays}
-        onRepeat={setRepeatEveryDays}
+        onRepeat={(days) => { setRepeatEveryDays(days); if (!days) setRoutineRotation(undefined); }}
+        rotation={routineRotation}
+        onRotation={setRoutineRotation}
         members={members.data ?? []}
         taskBoards={taskBoards.data ?? []}
         isSaving={add.isPending}
@@ -7791,6 +8067,7 @@ function HomeApp({ onLogout }: { onLogout: () => void }) {
           setTaskSuggestion("");
           setScheduledTime("18:00");
           setRepeatEveryDays(0);
+          setRoutineRotation(undefined);
           setProductCategory(productCategories[0]);
           setProductDetails(initialProductDetails);
           add.reset();
@@ -8324,6 +8601,7 @@ const styles = StyleSheet.create({
   mealDailyGrid: { gap: 10 },
   mealWeekGrid: { gap: 12, paddingBottom: 8, paddingRight: 4 },
   weekShoppingToolbar: { alignItems: "flex-start", gap: 8 },
+  weekActionButtons: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
   weekShoppingNotice: { color: "#596A5E", lineHeight: 20 },
   mealDayColumn: {
     width: 238,
@@ -9095,6 +9373,7 @@ const styles = StyleSheet.create({
     backgroundColor: "#EEF1EC",
   },
   stockActionText: { fontWeight: "700", color: "#365346" },
+  stockRunOutAction: { flex: 1.65, paddingHorizontal: 5, backgroundColor: "#E6EEE3" },
   smallPrimaryButton: {
     minHeight: 44,
     justifyContent: "center",
@@ -9105,6 +9384,24 @@ const styles = StyleSheet.create({
   },
   smallPrimaryText: { fontWeight: "700", color: "#2E6B4E" },
   shoppingListSelector: { flexGrow: 0, flexShrink: 0 },
+  shoppingListSurface: { padding: 12, gap: 9 },
+  shoppingListTitle: { color: "#283B32", flexShrink: 1, fontSize: 21, fontWeight: "900" },
+  shoppingProgressTrack: { height: 7, borderRadius: 5, overflow: "hidden", backgroundColor: "#E6EDE1" },
+  shoppingProgressFill: { height: "100%", backgroundColor: "#587B62" },
+  shoppingSection: { borderWidth: 1, borderColor: "#E2DDD1", borderRadius: 12, overflow: "hidden" },
+  shoppingSectionHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8, paddingHorizontal: 10, paddingVertical: 8, backgroundColor: "#E6EEE3" },
+  shoppingSectionTitle: { flexShrink: 1, color: "#344D3F", fontWeight: "900" },
+  shoppingSectionCount: { color: "#586455", fontWeight: "800" },
+  shoppingCompactItem: { backgroundColor: "#FFFDF7", borderBottomWidth: 1, borderBottomColor: "#EDE9DF" },
+  shoppingCompactRow: { minHeight: 52, flexDirection: "row", alignItems: "center", paddingRight: 4, gap: 2 },
+  shoppingCompactDetails: { flex: 1, minWidth: 0, paddingVertical: 5 },
+  shoppingCheckTarget: { minWidth: 44, minHeight: 44, alignItems: "center", justifyContent: "center" },
+  shoppingTick: { width: 23, height: 23, borderRadius: 6, borderWidth: 2, borderColor: "#678373", alignItems: "center", justifyContent: "center" },
+  shoppingTickDone: { backgroundColor: "#416450", borderColor: "#416450" },
+  shoppingTickText: { color: "#FFF", fontWeight: "900" },
+  shoppingRowMeta: { color: "#586455", fontSize: 13, lineHeight: 18 },
+  shoppingCompactAction: { minWidth: 44, minHeight: 44, justifyContent: "center", alignItems: "center", paddingHorizontal: 3 },
+  shoppingInlineActions: { flexDirection: "row", flexWrap: "wrap", gap: 6, paddingHorizontal: 10, paddingBottom: 8 },
   shoppingListHeader: { gap: 8, marginBottom: 8 },
   shoppingListActions: {
     flexDirection: "row",
@@ -9120,74 +9417,12 @@ const styles = StyleSheet.create({
     backgroundColor: "#F6F0EA",
   },
   shoppingListDeleteText: { color: "#964431", fontWeight: "800" },
-  shoppingItemsGrid: {
-    flexDirection: "row",
-    flexWrap: "wrap",
-    gap: 10,
-    marginTop: 14,
-  },
-  shoppingItemCard: {
-    width: "100%",
-    minHeight: 146,
-    justifyContent: "space-between",
-    gap: 12,
-    padding: 14,
-    borderRadius: 18,
-    borderWidth: 1,
-    borderColor: "#DDD8C9",
-    backgroundColor: "#FFFDF7",
-  },
-  shoppingItemCardWide: { width: "48%", flexGrow: 1 },
-  shoppingItemHeader: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-  },
   shoppingName: {
     flex: 1,
     color: "#405145",
     fontSize: 16,
     fontWeight: "800",
   },
-  shoppingStatusBadge: {
-    paddingHorizontal: 9,
-    paddingVertical: 5,
-    borderRadius: 999,
-    backgroundColor: "#F4E9D9",
-  },
-  shoppingStatusPurchased: { backgroundColor: "#ECE9E1" },
-  shoppingStatusReceived: { backgroundColor: "#DDEEE5" },
-  shoppingStatusText: { color: "#546559", fontSize: 11, fontWeight: "800" },
-  shoppingItemMeta: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    gap: 10,
-  },
-  shoppingQuantityBadge: {
-    color: "#4E6B57",
-    fontWeight: "700",
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 10,
-    backgroundColor: "#F6F4F0",
-  },
-  shoppingPrice: { color: "#56715E", fontSize: 16, fontWeight: "900" },
-  shoppingItemActions: {
-    flexDirection: "row",
-    alignItems: "stretch",
-    gap: 6,
-  },
-  shoppingPurchaseButton: {
-    flex: 1,
-    minHeight: 44,
-    alignItems: "center",
-    justifyContent: "center",
-    paddingHorizontal: 8,
-    borderRadius: 13,
-    backgroundColor: "#DDEEE5",
-  },
-  shoppingPurchaseText: { color: "#37664F", fontSize: 12, fontWeight: "900" },
   shoppingEditButton: {
     flex: 1,
     minHeight: 44,
@@ -9208,14 +9443,6 @@ const styles = StyleSheet.create({
     backgroundColor: "#F6F0EA",
   },
   shoppingDeleteText: { color: "#964431", fontSize: 12, fontWeight: "900" },
-  shoppingReceivedHelp: {
-    color: "#47715B",
-    fontSize: 12,
-    fontWeight: "700",
-    paddingTop: 8,
-    borderTopWidth: 1,
-    borderTopColor: "#E2EEE7",
-  },
   shoppingPresetModal: { maxHeight: "92%" },
   shoppingPresetContent: { gap: 10, paddingBottom: 4 },
   shoppingPresetHelp: { color: "#586455", lineHeight: 20 },
@@ -9249,61 +9476,6 @@ const styles = StyleSheet.create({
     borderColor: "#DDD8C9",
     borderRadius: 14,
   },
-  shoppingUnitRow: { flexDirection: "row", flexWrap: "wrap", gap: 7 },
-  shoppingUnitChip: {
-    minHeight: 44,
-    justifyContent: "center",
-    paddingHorizontal: 13,
-    borderRadius: 15,
-    backgroundColor: "#EEEBDF",
-  },
-  shoppingUnitChipActive: { backgroundColor: "#E0DBCE" },
-  shoppingUnitText: { color: "#57705F", fontWeight: "700" },
-  shoppingUnitTextActive: { color: "#36533F", fontWeight: "900" },
-  shoppingPresetGroup: {
-    gap: 7,
-    borderRadius: 16,
-    backgroundColor: "#FAF9F6",
-    borderWidth: 1,
-    borderColor: "#DDD8C9",
-    overflow: "hidden",
-  },
-  shoppingPresetHeader: {
-    minHeight: 48,
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    paddingHorizontal: 14,
-  },
-  shoppingPresetTitle: {
-    color: "#486150",
-    fontSize: 13,
-    fontWeight: "900",
-    textTransform: "uppercase",
-  },
-  shoppingPresetChevron: { color: "#56715E", fontSize: 22, fontWeight: "900" },
-  shoppingPresetItems: {
-    flexDirection: "row",
-    flexWrap: "wrap",
-    gap: 7,
-    paddingHorizontal: 10,
-    paddingBottom: 10,
-  },
-  shoppingPresetChip: {
-    minHeight: 44,
-    justifyContent: "center",
-    paddingHorizontal: 12,
-    borderRadius: 16,
-    backgroundColor: "#EEEBDF",
-    borderWidth: 1,
-    borderColor: "#E5E0D5",
-  },
-  shoppingPresetChipAdded: {
-    backgroundColor: "#E4F0E9",
-    borderColor: "#C9DED1",
-  },
-  shoppingPresetChipText: { color: "#4E6B57", fontWeight: "700" },
-  shoppingPresetChipTextAdded: { color: "#47715B" },
   shoppingDuplicate: { color: "#964431", fontSize: 12, marginTop: 2 },
   inventoryConfirmation: {
     minHeight: 58,

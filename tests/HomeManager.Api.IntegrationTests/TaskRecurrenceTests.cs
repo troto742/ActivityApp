@@ -61,9 +61,73 @@ public sealed class TaskRecurrenceTests(ApiFixture fixture)
         Assert.Equal(2, (await Read(await Send(owner, HttpMethod.Get, path))).GetArrayLength());
     }
 
-    private async Task<string> Register()
+    [Fact]
+    public async Task RotationFollowsItsOrderAndSkipsMembersWhoLeave()
     {
-        var email = $"routine-{Guid.NewGuid():N}@example.com";
+        var owner = await Register();
+        var anaEmail = $"ana-{Guid.NewGuid():N}@example.com";
+        var luisEmail = $"luis-{Guid.NewGuid():N}@example.com";
+        var ana = await Register(anaEmail);
+        var luis = await Register(luisEmail);
+        var home = await Read(await Send(owner, HttpMethod.Post, "/api/homes", new { name = "Turnos", timeZone = "UTC" }));
+        var root = $"/api/homes/{home.GetProperty("id").GetGuid()}";
+        async Task<Guid> UserId(string token)
+        {
+            var members = await Read(await Send(token, HttpMethod.Get, $"{root}/members"));
+            return Assert.Single(members.EnumerateArray(), member => member.GetProperty("isCurrentUser").GetBoolean())
+                .GetProperty("userId").GetGuid();
+        }
+
+        var ownerId = await UserId(owner);
+        async Task<Guid> Join(string token, string email)
+        {
+            var invitation = await Read(await Send(owner, HttpMethod.Post, $"{root}/invitations",
+                new { email }));
+            (await Send(token, HttpMethod.Post, $"/api/invitations/{invitation.GetProperty("token").GetString()}/accept")).EnsureSuccessStatusCode();
+            return await UserId(token);
+        }
+        var anaId = await Join(ana, anaEmail);
+        var luisId = await Join(luis, luisEmail);
+        var path = $"{root}/tasks";
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var routine = new
+        {
+            title = "Limpiar la cocina", repeatEveryDays = 1, routineDate = today, routineTime = "11:00:00",
+            rotationUserIds = new[] { anaId, luisId, ownerId },
+        };
+        Assert.Equal(HttpStatusCode.BadRequest, (await Send(owner, HttpMethod.Post, path,
+            new { routine.title, routine.repeatEveryDays, routine.routineDate, routine.routineTime, rotationUserIds = new[] { anaId, Guid.NewGuid() } })).StatusCode);
+        var first = await Read(await Send(owner, HttpMethod.Post, path, routine));
+        Assert.Equal(anaId, first.GetProperty("assignedUserId").GetGuid());
+        var firstPath = $"{path}/{first.GetProperty("id").GetGuid()}";
+        var postponed = await Read(await Send(owner, HttpMethod.Patch, firstPath, new { status = "Postponed", postponeTo = today.AddDays(1) }));
+        Assert.Equal(anaId, postponed.GetProperty("assignedUserId").GetGuid());
+        var complete = new { status = "Completed" };
+        var concurrent = await Task.WhenAll(Send(ana, HttpMethod.Patch, firstPath, complete), Send(owner, HttpMethod.Patch, firstPath, complete));
+        foreach (var response in concurrent) response.EnsureSuccessStatusCode();
+        async Task<JsonElement> Pending()
+        {
+            var tasks = await Read(await Send(owner, HttpMethod.Get, path));
+            return Assert.Single(tasks.EnumerateArray(), task => task.GetProperty("status").GetString() == "Pending");
+        }
+        var next = await Pending();
+        Assert.Equal(luisId, next.GetProperty("assignedUserId").GetGuid());
+        var nextPath = $"{path}/{next.GetProperty("id").GetGuid()}";
+        (await Send(owner, HttpMethod.Patch, nextPath, new { rotationUserIds = new[] { luisId, anaId, ownerId } })).EnsureSuccessStatusCode();
+        (await Send(owner, HttpMethod.Delete, $"{root}/members/{luisId}")).EnsureSuccessStatusCode();
+        next = await Pending();
+        Assert.Equal(anaId, next.GetProperty("assignedUserId").GetGuid());
+        Assert.Equal(new[] { anaId, ownerId }, next.GetProperty("rotationUserIds").EnumerateArray().Select(id => id.GetGuid()));
+        (await Send(ana, HttpMethod.Patch, nextPath, complete)).EnsureSuccessStatusCode();
+        next = await Pending();
+        Assert.Equal(ownerId, next.GetProperty("assignedUserId").GetGuid());
+        (await Send(owner, HttpMethod.Patch, $"{path}/{next.GetProperty("id").GetGuid()}", complete)).EnsureSuccessStatusCode();
+        Assert.Equal(anaId, (await Pending()).GetProperty("assignedUserId").GetGuid());
+    }
+
+    private async Task<string> Register(string? address = null)
+    {
+        var email = address ?? $"routine-{Guid.NewGuid():N}@example.com";
         const string password = "contraseña-para-pruebas";
         (await Send(null, HttpMethod.Post, "/api/auth/register", new { name = "Persona", email, password })).EnsureSuccessStatusCode();
         var session = await Read(await Send(null, HttpMethod.Post, "/api/auth/login", new { email, password }));

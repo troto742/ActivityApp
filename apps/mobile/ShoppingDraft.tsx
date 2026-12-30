@@ -3,7 +3,7 @@ import { Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 
 import { AccessibleButton } from "./AccessibleButton";
 import { normalizeShoppingName } from "./shoppingPresets";
 
-export type DraftProduct = { id: string; name: string; unit: string; quantity: number; productId?: string | null };
+export type DraftProduct = { id: string; name: string; unit: string; quantity: number; productId?: string | null; note?: string };
 export type DraftRows = { id: string; quantity: number }[];
 
 const formatQuantity = new Intl.NumberFormat("es-ES", { maximumFractionDigits: 6 });
@@ -35,13 +35,17 @@ function stockFor(rows: DraftProduct[], inventory: DraftProduct[]) {
 }
 
 export function ShoppingDraft({
-  name: initialName, rows, inventory, busy, error, onClose, onSave,
+  name: initialName, rows, inventory, title, hint, coveredRows = [], busy, error, onRefresh, onClose, onSave,
 }: {
   name: string;
   rows: DraftProduct[];
   inventory?: DraftProduct[];
+  title?: string;
+  hint?: string;
+  coveredRows?: Pick<DraftProduct, "id" | "name" | "note">[];
   busy: boolean;
   error?: string;
+  onRefresh?: () => void;
   onClose: () => void;
   onSave: (name: string, rows: DraftRows) => void;
 }) {
@@ -49,6 +53,7 @@ export function ShoppingDraft({
   const [quantities, setQuantities] = useState<Record<string, string>>({});
   const [excluded, setExcluded] = useState<string[]>([]);
   const [reserved, setReserved] = useState<string[]>([]);
+  const [showCovered, setShowCovered] = useState(rows.length === 0);
   const draft = rows.map((row) => ({ ...row, quantity: quantityOf(quantities[row.id] ?? String(row.quantity)) }));
   const included = draft.filter((row) => !excluded.includes(row.id));
   const checkedStock = draft.filter((row) => !excluded.includes(row.id) || reserved.includes(row.id));
@@ -62,9 +67,10 @@ export function ShoppingDraft({
     <Modal visible transparent animationType="fade" onRequestClose={() => { if (!busy) onClose(); }}>
       <View style={styles.backdrop}>
         <View style={styles.card}>
-          <Text style={styles.title} accessibilityRole="header">{inventory ? "Repetir compra" : "Preparar reposición"}</Text>
-          <TextInput accessibilityLabel="Nombre de la nueva lista" placeholder="Nombre de la lista"
-            style={styles.input} maxLength={120} value={name} onChangeText={setName} editable={!busy} />
+          <Text style={styles.title} accessibilityRole="header">{title ?? (inventory ? "Repetir compra" : "Preparar reposición")}</Text>
+          {!!hint && <Text style={styles.meta}>{hint}</Text>}
+          {rows.length > 0 && <TextInput accessibilityLabel="Nombre de la nueva lista" placeholder="Nombre de la lista"
+            style={styles.input} maxLength={120} value={name} onChangeText={setName} editable={!busy} />}
           {inventory !== undefined && (
             <AccessibleButton
               label={`Quitar lo que ya tengo (${covered.length})`}
@@ -96,6 +102,7 @@ export function ShoppingDraft({
                     </View>
                   </Pressable>
                   {isIncluded && <>
+                    {!!row.note && <Text style={styles.meta}>{row.note}</Text>}
                     {available > 0 && <Text style={styles.meta}>Disponible: {formatQuantity.format(available)} {row.unit}{available >= row.quantity ? " · cubierto" : ""}</Text>}
                     <View style={styles.quantity}>
                       <Pressable accessibilityRole="button" accessibilityLabel={`Reducir cantidad de ${row.name}, fila ${index + 1}`}
@@ -116,13 +123,27 @@ export function ShoppingDraft({
                 </View>
               );
             })}
+            {coveredRows.length > 0 && (
+              <>
+                <AccessibleButton label={`Ingredientes cubiertos (${coveredRows.length})`} aria-expanded={showCovered}
+                  style={styles.secondary} textStyle={styles.secondaryText} onPress={() => setShowCovered(!showCovered)} />
+                {showCovered && coveredRows.map((row) => (
+                  <View key={row.id} style={styles.row}>
+                    <Text style={styles.name}>{row.name}</Text>
+                    {!!row.note && <Text style={styles.meta}>{row.note}</Text>}
+                  </View>
+                ))}
+              </>
+            )}
           </ScrollView>
           {!!error && <Text accessibilityLiveRegion="polite" style={styles.error}>{error}</Text>}
-          <Text style={styles.meta}>{included.length} de {rows.length} productos en la nueva lista</Text>
+          {!!error && onRefresh && <AccessibleButton label="Volver a calcular" busy={busy} style={styles.secondary}
+            textStyle={styles.secondaryText} onPress={onRefresh} />}
+          {rows.length > 0 && <Text style={styles.meta}>{included.length} de {rows.length} productos en la nueva lista</Text>}
           <View style={styles.actions}>
-            <AccessibleButton label="Cancelar" disabled={busy} style={styles.secondary} textStyle={styles.secondaryText} onPress={onClose} />
-            <AccessibleButton label="Guardar nueva lista" busy={busy} disabled={!valid} style={styles.primary} textStyle={styles.primaryText}
-              onPress={() => onSave(name.trim(), included.map(({ id, quantity }) => ({ id, quantity })))} />
+            <AccessibleButton label={rows.length ? "Cancelar" : "Cerrar"} disabled={busy} style={styles.secondary} textStyle={styles.secondaryText} onPress={onClose} />
+            {rows.length > 0 && <AccessibleButton label="Guardar nueva lista" busy={busy} disabled={!valid} style={styles.primary} textStyle={styles.primaryText}
+              onPress={() => onSave(name.trim(), included.map(({ id, quantity }) => ({ id, quantity })))} />}
           </View>
         </View>
       </View>

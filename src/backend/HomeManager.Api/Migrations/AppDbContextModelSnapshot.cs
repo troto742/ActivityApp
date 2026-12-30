@@ -140,7 +140,12 @@ namespace HomeManager.Api.Migrations
                         .IsRequired()
                         .HasColumnType("text");
 
+                    b.Property<Guid?>("UsualShoppingListId")
+                        .HasColumnType("uuid");
+
                     b.HasKey("Id");
+
+                    b.HasIndex("UsualShoppingListId");
 
                     b.ToTable("Homes");
                 });
@@ -384,11 +389,20 @@ namespace HomeManager.Api.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
 
+                    b.Property<DateTimeOffset?>("CookedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("CopiedFromMealId")
+                        .HasColumnType("uuid");
+
                     b.Property<DateTimeOffset>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
 
                     b.Property<Guid>("CreatedById")
                         .HasColumnType("uuid");
+
+                    b.Property<string>("CreationKey")
+                        .HasColumnType("text");
 
                     b.Property<Guid>("HomeId")
                         .HasColumnType("uuid");
@@ -403,6 +417,12 @@ namespace HomeManager.Api.Migrations
                     b.Property<Guid?>("RecipeId")
                         .HasColumnType("uuid");
 
+                    b.Property<int?>("Servings")
+                        .HasColumnType("integer");
+
+                    b.Property<Guid?>("TemplateEntryId")
+                        .HasColumnType("uuid");
+
                     b.Property<string>("Title")
                         .IsRequired()
                         .HasColumnType("text");
@@ -411,7 +431,78 @@ namespace HomeManager.Api.Migrations
 
                     b.HasIndex("HomeId");
 
+                    b.HasIndex("HomeId", "CreationKey")
+                        .IsUnique();
+
+                    b.HasIndex("HomeId", "PlannedFor");
+
                     b.ToTable("Meals");
+                });
+
+            modelBuilder.Entity("HomeManager.Api.MealTemplate", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("CreatedById")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("CreationKey")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<Guid>("HomeId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("HomeId", "CreationKey")
+                        .IsUnique();
+
+                    b.ToTable("MealTemplates");
+                });
+
+            modelBuilder.Entity("HomeManager.Api.MealTemplateEntry", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("DayOffset")
+                        .HasColumnType("integer");
+
+                    b.Property<Guid>("MealTemplateId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("MealType")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<Guid?>("RecipeId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int?>("Servings")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Title")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("MealTemplateId");
+
+                    b.HasIndex("RecipeId");
+
+                    b.ToTable("MealTemplateEntry");
                 });
 
             modelBuilder.Entity("HomeManager.Api.PasswordResetToken", b =>
@@ -543,8 +634,14 @@ namespace HomeManager.Api.Migrations
                     b.Property<string>("Description")
                         .HasColumnType("text");
 
+                    b.Property<string>("Diet")
+                        .HasColumnType("text");
+
                     b.Property<Guid>("HomeId")
                         .HasColumnType("uuid");
+
+                    b.Property<int?>("KilocaloriesPerServing")
+                        .HasColumnType("integer");
 
                     b.Property<string>("Name")
                         .IsRequired()
@@ -787,6 +884,9 @@ namespace HomeManager.Api.Migrations
                     b.Property<Guid>("AddedById")
                         .HasColumnType("uuid");
 
+                    b.Property<string>("Category")
+                        .HasColumnType("text");
+
                     b.Property<bool>("IsPurchased")
                         .HasColumnType("boolean");
 
@@ -815,6 +915,42 @@ namespace HomeManager.Api.Migrations
                     b.HasIndex("ShoppingListId");
 
                     b.ToTable("ShoppingListItems");
+                });
+
+            modelBuilder.Entity("HomeManager.Api.ShoppingReceiptImport", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("BudgetEntryId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("CreatedById")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("CreationKey")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<Guid>("HomeId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("ListId")
+                        .HasColumnType("uuid");
+
+                    b.Property<decimal>("TotalPaid")
+                        .HasColumnType("numeric");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("HomeId", "CreationKey")
+                        .IsUnique();
+
+                    b.ToTable("ShoppingReceiptImports");
                 });
 
             modelBuilder.Entity("HomeManager.Api.TaskBoard", b =>
@@ -914,6 +1050,10 @@ namespace HomeManager.Api.Migrations
                     b.Property<int?>("RepeatEveryDays")
                         .HasColumnType("integer");
 
+                    b.PrimitiveCollection<Guid[]>("RotationUserIds")
+                        .IsRequired()
+                        .HasColumnType("uuid[]");
+
                     b.Property<DateOnly?>("RoutineDate")
                         .HasColumnType("date");
 
@@ -990,6 +1130,14 @@ namespace HomeManager.Api.Migrations
                     b.Navigation("Document");
                 });
 
+            modelBuilder.Entity("HomeManager.Api.Home", b =>
+                {
+                    b.HasOne("HomeManager.Api.ShoppingList", null)
+                        .WithMany()
+                        .HasForeignKey("UsualShoppingListId")
+                        .OnDelete(DeleteBehavior.SetNull);
+                });
+
             modelBuilder.Entity("HomeManager.Api.HomeMember", b =>
                 {
                     b.HasOne("HomeManager.Api.Home", "Home")
@@ -1029,6 +1177,22 @@ namespace HomeManager.Api.Migrations
                         .IsRequired();
 
                     b.Navigation("Issue");
+                });
+
+            modelBuilder.Entity("HomeManager.Api.MealTemplateEntry", b =>
+                {
+                    b.HasOne("HomeManager.Api.MealTemplate", null)
+                        .WithMany("Entries")
+                        .HasForeignKey("MealTemplateId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("HomeManager.Api.Recipe", "Recipe")
+                        .WithMany()
+                        .HasForeignKey("RecipeId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.Navigation("Recipe");
                 });
 
             modelBuilder.Entity("HomeManager.Api.PasswordResetToken", b =>
@@ -1104,6 +1268,11 @@ namespace HomeManager.Api.Migrations
             modelBuilder.Entity("HomeManager.Api.HouseholdIssue", b =>
                 {
                     b.Navigation("Attachments");
+                });
+
+            modelBuilder.Entity("HomeManager.Api.MealTemplate", b =>
+                {
+                    b.Navigation("Entries");
                 });
 
             modelBuilder.Entity("HomeManager.Api.Product", b =>

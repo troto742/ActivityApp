@@ -1,7 +1,15 @@
 export type ShoppingPresetGroup = {
   title: string;
+  category?: ProductCategory;
   items: readonly string[];
 };
+
+export const productCategories = [
+  "Alimentación", "Limpieza", "Baño e higiene", "Cocina y menaje",
+  "Bebé y familia", "Salud y botiquín", "Mascotas", "Papelería",
+  "Huerto y jardín", "Bricolaje y herramientas", "Otros",
+] as const;
+export type ProductCategory = (typeof productCategories)[number];
 
 export const shoppingFoodPresets: readonly ShoppingPresetGroup[] = [
   {
@@ -23,6 +31,9 @@ export const shoppingFoodPresets: readonly ShoppingPresetGroup[] = [
       "Champiñones",
       "Judías verdes",
       "Aguacates",
+      "Apio", "Puerros", "Acelgas", "Repollo", "Col lombarda", "Rábanos",
+      "Remolacha", "Boniato", "Calabaza", "Alcachofas", "Espárragos",
+      "Setas", "Cebolletas", "Cilantro", "Perejil", "Jengibre",
     ],
   },
   {
@@ -38,6 +49,8 @@ export const shoppingFoodPresets: readonly ShoppingPresetGroup[] = [
       "Uvas",
       "Kiwis",
       "Fruta de temporada",
+      "Melocotones", "Nectarinas", "Ciruelas", "Albaricoques", "Melón", "Sandía",
+      "Piña", "Mango", "Arándanos", "Frambuesas", "Cerezas", "Granada",
     ],
   },
   {
@@ -78,12 +91,15 @@ export const shoppingFoodPresets: readonly ShoppingPresetGroup[] = [
       "Bacalao",
       "Gambas",
       "Pescado de temporada",
+      "Jamón serrano en lonchas", "Salchichas", "Contramuslos de pollo", "Solomillo de cerdo",
+      "Sardinas", "Dorada", "Lubina", "Calamares", "Mejillones",
     ],
   },
   {
     title: "Despensa vegana",
     items: [
       "Bebida vegetal",
+      "Bebida de soja sin azúcar",
       "Yogur vegetal",
       "Queso vegetal",
       "Levadura nutricional",
@@ -116,8 +132,40 @@ export const shoppingFoodPresets: readonly ShoppingPresetGroup[] = [
       "Cereales",
     ],
   },
+  { title: "Lácteos, huevos y refrigerados", items: [
+    "Leche entera", "Leche semidesnatada", "Leche desnatada", "Leche sin lactosa",
+    "Yogur natural", "Yogur griego", "Kéfir", "Mantequilla", "Nata para cocinar",
+    "Queso fresco", "Queso rallado", "Mozzarella", "Queso en lonchas", "Queso crema",
+    "Huevos camperos", "Masa de pizza", "Hojaldre", "Gazpacho", "Tortilla refrigerada",
+  ] },
+  { title: "Panadería y desayuno", items: [
+    "Pan integral", "Pan de molde", "Panecillos", "Pan rallado", "Tortillas de trigo",
+    "Tostadas", "Magdalenas", "Galletas", "Granola", "Muesli", "Mermelada",
+    "Miel", "Cacao soluble", "Chocolate", "Tortitas de arroz", "Biscotes",
+  ] },
+  { title: "Despensa, conservas y condimentos", items: [
+    "Pasta integral", "Espaguetis", "Macarrones", "Fideos", "Arroz integral",
+    "Arroz basmati", "Cuscús", "Quinoa", "Garbanzos cocidos", "Lentejas cocidas",
+    "Alubias cocidas", "Atún en conserva", "Sardinas en conserva", "Maíz dulce",
+    "Aceitunas", "Pepinillos", "Pimientos asados", "Tomate frito", "Caldo de pollo",
+    "Aceite de girasol", "Vinagre", "Azúcar", "Levadura", "Bicarbonato alimentario",
+    "Pimienta", "Pimentón", "Orégano", "Canela", "Comino", "Curry en polvo", "Fideos de arroz", "Mayonesa", "Mostaza",
+    "Kétchup", "Salsa de tomate", "Almendras", "Nueces", "Pasas", "Semillas de sésamo",
+  ] },
+  { title: "Congelados", items: [
+    "Guisantes congelados", "Judías verdes congeladas", "Verduras para saltear",
+    "Espinacas congeladas", "Frutos rojos congelados", "Croquetas", "Pizza congelada",
+    "Patatas congeladas", "Filetes de pescado congelados", "Helado", "Hielo",
+  ] },
+  { title: "Bebidas y aperitivos", items: [
+    "Agua mineral", "Agua con gas", "Zumo de naranja", "Zumo de manzana",
+    "Infusiones", "Café molido", "Cápsulas de café", "Café descafeinado",
+    "Refrescos", "Bebida isotónica", "Patatas fritas", "Palomitas",
+    "Crackers", "Nachos", "Pipas", "Barritas de cereales", "Fruta deshidratada",
+  ] },
   {
     title: "Limpieza del hogar",
+    category: "Limpieza",
     items: [
       "Detergente para ropa",
       "Suavizante",
@@ -138,17 +186,20 @@ export const shoppingFoodPresets: readonly ShoppingPresetGroup[] = [
       "Limpiahornos",
       "Bolsas de basura",
       "Papel de cocina",
-      "Papel higiénico",
       "Bayetas",
       "Estropajos",
       "Esponjas",
       "Guantes de limpieza",
       "Plumero",
       "Recambio de fregona",
+      "Escoba", "Recogedor", "Cepillo de limpieza", "Papel absorbente",
+      "Vinagre de limpieza", "Limpiador de muebles", "Ambientador",
+      "Bolsas para aspiradora", "Rodillo quitapelusas", "Paños de microfibra",
     ],
   },
   {
     title: "Jardín",
+    category: "Huerto y jardín",
     items: [
       "Tierra universal",
       "Sustrato para semilleros",
@@ -170,10 +221,12 @@ export const shoppingFoodPresets: readonly ShoppingPresetGroup[] = [
       "Malla antihierbas",
       "Insecticida ecológico",
       "Fungicida",
+      "Tijeras de poda", "Pala de mano", "Rastrillo", "Pulverizador", "Humus", "Kit de riego por goteo",
     ],
   },
   {
     title: "Papelería",
+    category: "Papelería",
     items: [
       "Bolígrafos",
       "Lápices",
@@ -196,10 +249,13 @@ export const shoppingFoodPresets: readonly ShoppingPresetGroup[] = [
       "Grapas",
       "Clips",
       "Tinta para impresora",
+      "Cartulinas", "Regla", "Tijeras escolares", "Corrector", "Papel de regalo",
+      "Papel para impresora", "Agenda de papel", "Grapadora", "Perforadora",
     ],
   },
   {
     title: "Comida para perro",
+    category: "Mascotas",
     items: [
       "Pienso para perro",
       "Comida húmeda para perro",
@@ -217,7 +273,69 @@ export const shoppingFoodPresets: readonly ShoppingPresetGroup[] = [
       "Bolsas para excrementos",
     ],
   },
+  { title: "Gatos y otras mascotas", category: "Mascotas", items: [
+    "Pienso para gato", "Comida húmeda para gato", "Arena para gato", "Pala para arenero",
+    "Rascador", "Comedero", "Bebedero", "Juguetes para mascotas", "Champú para mascotas",
+    "Empapadores para mascotas", "Heno para conejos", "Lecho para roedores", "Semillas para pájaros",
+  ] },
+  { title: "Baño y cuidado personal", category: "Baño e higiene", items: [
+    "Papel higiénico", "Pañuelos de papel", "Jabón de manos", "Gel de baño", "Champú",
+    "Acondicionador", "Mascarilla capilar", "Desodorante", "Pasta dental", "Cepillo dental",
+    "Hilo dental", "Enjuague bucal", "Cuchillas de afeitar", "Espuma de afeitar",
+    "Crema hidratante", "Bálsamo labial", "Protector solar", "Discos desmaquillantes",
+    "Bastoncillos", "Compresas", "Tampones", "Copa menstrual", "Jabón de tocador",
+    "Gel hidroalcohólico", "Toallitas íntimas",
+  ] },
+  { title: "Cocina y menaje", category: "Cocina y menaje", items: [
+    "Papel de aluminio", "Papel de horno", "Film transparente", "Bolsas de congelación",
+    "Bolsas con cierre", "Recipientes herméticos", "Frascos de vidrio", "Filtros de café",
+    "Servilletas", "Palillos", "Brochetas de madera", "Moldes para magdalenas",
+    "Tabla de cortar", "Pelador", "Abrelatas", "Espátula", "Pinzas de cocina",
+    "Colador", "Jarra medidora", "Sartén", "Tapas de silicona", "Mantel",
+  ] },
+  { title: "Bebé y familia", category: "Bebé y familia", items: [
+    "Pañales", "Pañales nocturnos", "Toallitas para bebé", "Crema de pañal",
+    "Empapadores desechables", "Baberos", "Biberón", "Tetinas", "Chupete",
+    "Leche infantil", "Cereales infantiles", "Potitos", "Termo infantil",
+  ] },
+  { title: "Salud y botiquín", category: "Salud y botiquín", items: [
+    "Tiritas", "Gasas estériles", "Vendas", "Esparadrapo", "Suero fisiológico",
+    "Termómetro", "Compresa fría reutilizable", "Apósitos para ampollas",
+    "Guantes desechables", "Mascarillas", "Pinzas de botiquín",
+  ] },
+  { title: "Bricolaje y herramientas", category: "Bricolaje y herramientas", items: [
+    "Destornillador plano", "Destornillador de estrella", "Juego de puntas",
+    "Llaves Allen", "Llave inglesa", "Alicates", "Alicates de corte", "Martillo",
+    "Mazo de goma", "Cinta métrica", "Nivel de burbuja", "Cúter", "Sierra de mano",
+    "Taladro", "Brocas para madera", "Brocas para pared", "Brocas para metal",
+    "Sargentos de apriete", "Caja de herramientas", "Gafas de protección",
+    "Guantes de trabajo", "Mascarilla antipolvo", "Linterna de trabajo",
+  ] },
+  { title: "Tornillería, fijaciones y reparación", category: "Bricolaje y herramientas", items: [
+    "Tornillos para madera", "Tornillos para metal", "Tacos de pared", "Clavos",
+    "Tuercas", "Arandelas", "Alcayatas", "Ganchos adhesivos", "Bridas", "Bisagras",
+    "Topes de puerta", "Fieltros para muebles", "Cinta de doble cara", "Cinta americana",
+    "Cola para madera", "Adhesivo de montaje", "Silicona para juntas", "Cinta de teflón",
+    "Juntas de goma", "Aireador de grifo", "Flexo de ducha", "Lubricante multiusos",
+  ] },
+  { title: "Pintura, electricidad y mantenimiento", category: "Bricolaje y herramientas", items: [
+    "Pintura blanca", "Imprimación", "Masilla para pared", "Espátula de pared",
+    "Lijas", "Brocha", "Rodillo de pintura", "Bandeja de pintura", "Cinta de pintor",
+    "Plástico protector", "Barniz para madera", "Pilas AA", "Pilas AAA",
+    "Bombilla LED", "Cinta aislante", "Regleta", "Alargador", "Burlete para ventanas",
+    "Cordón", "Organizador de tornillos",
+  ] },
 ];
+
+export type CatalogProduct = { name: string; category: ProductCategory; group: string };
+export const productCatalog = shoppingFoodPresets.flatMap<CatalogProduct>((group) =>
+  group.items.map((name) => ({ name, category: group.category ?? "Alimentación", group: group.title })),
+);
+
+const catalogByName = new Map(productCatalog.map((product) => [normalizeShoppingName(product.name), product]));
+export function findCatalogProduct(name: string) {
+  return catalogByName.get(normalizeShoppingName(name));
+}
 
 export function normalizeShoppingName(value: string) {
   return value

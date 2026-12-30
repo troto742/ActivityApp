@@ -13,6 +13,8 @@ El proyecto `apps/mobile` ya está vinculado con Expo/EAS. El siguiente hito es 
 
 Android Emulator usa por defecto `http://10.0.2.2:5080`. En un teléfono físico define `EXPO_PUBLIC_API_URL` con la IP LAN del equipo. Swagger queda en `http://localhost:5080/swagger`.
 
+La imagen Docker de la API incluye Tesseract con los idiomas `spa` y `eng` para leer tickets. Si arrancas la API con `dotnet run`, la lectura necesita `tesseract` en el PATH o la ruta del ejecutable en `ReceiptOcr__Executable`.
+
 La app abre una conexión SignalR autenticada contra `/hubs/home` y sincroniza automáticamente los cambios del hogar entre dispositivos. En la cabecera se muestra si la conexión en directo está activa o reconectando.
 
 Si una cuenta pertenece a varios hogares, el selector situado bajo la cabecera permite cambiar el hogar activo o crear otro. La elección se conserva durante la sesión y todas las consultas y conexiones en directo cambian al nuevo contexto.

@@ -3,7 +3,7 @@
     "name": "Home Manager",
     "slug": "home-manager",
     "description": "Organización doméstica compartida para tareas, agenda, inventario, compras y documentos.",
-    "version": "1.0.0",
+    "version": "1.0.1",
     "scheme": "homemanager",
     "orientation": "portrait",
     "icon": "./assets/home-manager-icon.png",
@@ -20,7 +20,6 @@
     },
     "android": {
       "package": "com.oscar.homemanager",
-      "versionCode": 1,
       "adaptiveIcon": {
         "backgroundColor": "#FAF6ED",
         "foregroundImage": "./assets/home-manager-mark.png"
@@ -42,7 +41,7 @@
       [
         "expo-camera",
         {
-          "cameraPermission": "Permite que Home Manager use la cámara para escanear códigos de productos.",
+          "cameraPermission": "Permite que Home Manager use la cámara para escanear códigos de productos y fotografiar tickets.",
           "recordAudioAndroid": false,
           "barcodeScannerEnabled": true
         }

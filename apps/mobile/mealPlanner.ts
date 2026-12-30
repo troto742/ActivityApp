@@ -38,3 +38,10 @@ export function mealWeekDates(dateKey: string) {
   const monday = shiftMealDate(dateKey, -mondayOffset);
   return Array.from({ length: 7 }, (_, index) => shiftMealDate(monday, index));
 }
+
+export function mealWeekLabel(start: string) {
+  const format = (date: string) => new Date(`${date}T12:00:00`).toLocaleDateString("es-ES", {
+    day: "numeric", month: "short",
+  });
+  return `${format(start)} – ${format(shiftMealDate(start, 6))}`;
+}
