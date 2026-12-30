@@ -74,6 +74,8 @@ Este documento recoge los cambios relevantes de Home Manager. Se mantiene siguie
 
 ### Corregido
 
+- En Android, las fotos del ticket se adjuntan desde el archivo nativo para que el servidor pueda leerlas.
+
 - Los nombres largos de las listas de compra dejan espacio para pulsar las acciones en Android.
 
 - La app avisa si el servidor aún no admite rutinas o aplazamientos con fecha, antes de enviar cambios que una API anterior guardaría incompletos.

@@ -2,13 +2,14 @@ import { useRef, useState } from "react";
 import { ActivityIndicator, Image, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { CameraView, useCameraPermissions } from "expo-camera";
 import * as DocumentPicker from "expo-document-picker";
+import { File as NativeFile } from "expo-file-system";
 import { useMutation } from "@tanstack/react-query";
 import { AccessibleButton } from "./AccessibleButton";
 import { QuickChoices } from "./QuickChoices";
 
 type ReceiptLine = { name: string; quantity: number; unit: string; lineTotal: number };
 type EditableLine = { id: number; name: string; quantity: string; unit: string; lineTotal: string; needsReview?: boolean };
-type Photo = { uri: string; file?: File; name: string; type: string };
+type Photo = { uri: string; file?: File; name: string };
 export type ParsedReceipt = {
   merchant?: string | null;
   occurredOn?: string | null;
@@ -62,7 +63,7 @@ export function ReceiptReviewDialog({ today, inventoryNames, scan, confirm, onDo
         if (!file) throw new Error("No se pudo abrir la foto del ticket.");
         form.append("file", file, image.name);
       } else {
-        form.append("file", { uri: image.uri, name: image.name, type: image.type } as unknown as Blob);
+        form.append("file", new NativeFile(image.uri));
       }
       return scan(form);
     },
@@ -114,7 +115,7 @@ export function ReceiptReviewDialog({ today, inventoryNames, scan, confirm, onDo
       const result = await DocumentPicker.getDocumentAsync({ type: ["image/jpeg", "image/png"], copyToCacheDirectory: true });
       if (!result.canceled) {
         const asset = result.assets[0];
-        readPhoto({ uri: asset.uri, file: asset.file, name: asset.name, type: asset.mimeType ?? "image/jpeg" });
+        readPhoto({ uri: asset.uri, file: asset.file, name: asset.name });
       }
     } catch {
       setSourceError("No se pudo abrir la imagen.");
@@ -125,7 +126,7 @@ export function ReceiptReviewDialog({ today, inventoryNames, scan, confirm, onDo
     setCapturing(true);
     try {
       const image = await camera.current.takePictureAsync({ quality: 0.7, shutterSound: false });
-      if (image?.uri) readPhoto({ uri: image.uri, name: "ticket.jpg", type: "image/jpeg" });
+      if (image?.uri) readPhoto({ uri: image.uri, name: "ticket.jpg" });
     } catch {
       setSourceError("No se pudo tomar la foto. Vuelve a intentarlo.");
     } finally {
